@@ -432,6 +432,18 @@ export function createApiRouter() {
   // --- Admin Auth & Management Endpoints ---
 
   router.get('/admin/auth-status', (_req: Request, res: Response) => {
+    const adminRow = db
+      .prepare("SELECT user_id, email FROM users WHERE role = 'ADMIN' LIMIT 1")
+      .get() as { user_id: number; email: string } | undefined;
+
+    if (adminRow) {
+      res.json({
+        setupRequired: false,
+        envConfigured: false,
+      });
+      return;
+    }
+
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
     const envEmail = process.env.ADMIN_EMAIL?.trim();
     if (envPasscode) {
@@ -443,12 +455,8 @@ export function createApiRouter() {
       return;
     }
 
-    const adminRow = db
-      .prepare("SELECT user_id, email FROM users WHERE role = 'ADMIN' LIMIT 1")
-      .get() as { user_id: number; email: string } | undefined;
-
     res.json({
-      setupRequired: !adminRow,
+      setupRequired: true,
       envConfigured: false,
     });
   });
@@ -541,10 +549,14 @@ export function createApiRouter() {
       return;
     }
 
+    const anyDbAdmin = db
+      .prepare("SELECT user_id FROM users WHERE role = 'ADMIN' LIMIT 1")
+      .get() as { user_id: number } | undefined;
+
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
 
-    if (envPasscode) {
+    if (!anyDbAdmin && envPasscode) {
       if (envEmail && !safeCompareStrings(cleanEmail, envEmail)) {
         res.status(401).json({ error: 'Invalid administrator credentials.' });
         return;
@@ -602,6 +614,83 @@ export function createApiRouter() {
 
   router.get('/admin/me', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     res.json({ admin: req.admin });
+  });
+
+  router.patch('/admin/account', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const { fullName, email, newPassword } = (req.body || {}) as Record<string, string | undefined>;
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanName = (fullName || req.admin?.fullName || 'Panchayat Administrator').trim();
+    const cleanPassword = newPassword || '';
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid administrator email address.' });
+      return;
+    }
+    if (cleanPassword && cleanPassword.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      return;
+    }
+
+    const existingAdmin = db
+      .prepare("SELECT user_id, password FROM users WHERE role = 'ADMIN' LIMIT 1")
+      .get() as { user_id: number; password: string } | undefined;
+
+    if (!existingAdmin && !cleanPassword) {
+      res.status(400).json({ error: 'Please provide a password (minimum 8 characters) for the administrator account.' });
+      return;
+    }
+
+    const conflictUser = db
+      .prepare('SELECT user_id FROM users WHERE email = ? AND user_id != ?')
+      .get(cleanEmail, existingAdmin?.user_id ?? -1) as { user_id: number } | undefined;
+
+    if (conflictUser) {
+      res.status(409).json({ error: 'That email address is already associated with another account.' });
+      return;
+    }
+
+    let adminId: number;
+    if (existingAdmin) {
+      const nextPasswordHash = cleanPassword ? hashPassword(cleanPassword) : existingAdmin.password;
+      db.prepare('UPDATE users SET full_name = ?, email = ?, password = ? WHERE user_id = ?').run(
+        cleanName,
+        cleanEmail,
+        nextPasswordHash,
+        existingAdmin.user_id
+      );
+      adminId = existingAdmin.user_id;
+    } else {
+      const nowIso = new Date().toISOString();
+      const insertRes = db
+        .prepare(
+          `INSERT INTO users (full_name, email, mobile_number, password, role, created_at)
+           VALUES (?, ?, '9800000000', ?, 'ADMIN', ?)`
+        )
+        .run(cleanName, cleanEmail, hashPassword(cleanPassword), nowIso);
+      adminId = Number(insertRes.lastInsertRowid);
+    }
+
+    const token = signAdminToken({
+      userId: adminId,
+      email: cleanEmail,
+      fullName: cleanName,
+      role: 'ADMIN',
+    });
+
+    res.json({
+      message: 'Administrator account credentials updated.',
+      token,
+      admin: {
+        userId: adminId,
+        fullName: cleanName,
+        email: cleanEmail,
+        role: 'ADMIN',
+      },
+    });
   });
 
   router.get('/admin/complaints', requireAdmin, (req: AuthenticatedRequest, res: Response) => {

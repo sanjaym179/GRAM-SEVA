@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Eye,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -22,6 +23,7 @@ import {
   fetchAdminComplaints,
   loginAdmin,
   setupAdminAccount,
+  updateAdminAccount,
   updateAdminComplaint,
 } from '../services/api';
 import {
@@ -103,6 +105,14 @@ export function AdminDashboardPage() {
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<ComplaintSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Account settings modal
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountName, setAccountName] = useState('');
+  const [accountEmail, setAccountEmail] = useState('');
+  const [accountPassword, setAccountPassword] = useState('');
+  const [accountSaving, setAccountSaving] = useState(false);
+  const [accountFeedback, setAccountFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     if (token) {
@@ -395,7 +405,21 @@ export function AdminDashboardPage() {
             Signed in as <span className="font-semibold text-[#172B3A]">{admin?.fullName}</span> ({admin?.email})
           </p>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setAccountName(admin?.fullName || 'Panchayat Administrator');
+              setAccountEmail(admin?.email || '');
+              setAccountPassword('');
+              setAccountFeedback(null);
+              setAccountModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#DCE5EC] bg-white hover:border-[#168C83] text-xs font-semibold text-[#172B3A] transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#168C83]" aria-hidden="true" />
+            <span>Account Settings</span>
+          </button>
           <button
             type="button"
             onClick={loadComplaints}
@@ -878,6 +902,142 @@ export function AdminDashboardPage() {
                 <span>Delete Complaint</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Account Settings Modal */}
+      {accountModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#172B3A]/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-modal-title"
+        >
+          <div className="bg-white border border-[#DCE5EC] rounded-xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#DCE5EC]">
+              <h2 id="account-modal-title" className="font-display font-bold text-lg text-[#172B3A]">
+                Administrator Account Settings
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(false)}
+                aria-label="Close account settings"
+                className="w-8 h-8 rounded-lg border border-[#DCE5EC] flex items-center justify-center text-[#526170] hover:text-[#172B3A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {accountFeedback && (
+              <div
+                role="alert"
+                className={`mt-4 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                  accountFeedback.type === 'success'
+                    ? 'border-[#168C83]/40 bg-[#168C83]/10 text-[#173B57]'
+                    : 'border-[#D9534F]/40 bg-[#D9534F]/8 text-[#B93D3A]'
+                }`}
+              >
+                {accountFeedback.text}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!token) return;
+                setAccountSaving(true);
+                setAccountFeedback(null);
+                try {
+                  const res = await updateAdminAccount(token, {
+                    fullName: accountName,
+                    email: accountEmail,
+                    newPassword: accountPassword || undefined,
+                  });
+                  setSession(res.token, res.admin);
+                  setAccountPassword('');
+                  setAccountFeedback({ type: 'success', text: res.message });
+                } catch (err) {
+                  setAccountFeedback({
+                    type: 'error',
+                    text: (err as Error).message || 'Could not update administrator account.',
+                  });
+                } finally {
+                  setAccountSaving(false);
+                }
+              }}
+              className="mt-4 space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="acc-name"
+                  className="block text-xs font-semibold text-[#172B3A] mb-1.5"
+                >
+                  Administrator Name
+                </label>
+                <input
+                  id="acc-name"
+                  type="text"
+                  required
+                  value={accountName}
+                  onChange={(e) => setAccountName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#DCE5EC] text-sm text-[#172B3A]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="acc-email"
+                  className="block text-xs font-semibold text-[#172B3A] mb-1.5"
+                >
+                  Administrator Email
+                </label>
+                <input
+                  id="acc-email"
+                  type="email"
+                  required
+                  value={accountEmail}
+                  onChange={(e) => setAccountEmail(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#DCE5EC] text-sm text-[#172B3A]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="acc-password"
+                  className="block text-xs font-semibold text-[#172B3A] mb-1.5"
+                >
+                  New Password (leave blank to keep current)
+                </label>
+                <input
+                  id="acc-password"
+                  type="password"
+                  minLength={8}
+                  value={accountPassword}
+                  onChange={(e) => setAccountPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  className="w-full px-3 py-2 rounded-lg border border-[#DCE5EC] text-sm text-[#172B3A]"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setAccountModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-[#DCE5EC] text-xs font-semibold text-[#526170] hover:text-[#172B3A] cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={accountSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#173B57] hover:bg-[#168C83] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {accountSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Changes</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

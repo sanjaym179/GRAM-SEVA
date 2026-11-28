@@ -1,5 +1,6 @@
 import { Mail, MapPin, Phone } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { InstallPWAButton } from './InstallPWAButton';
 
 export function Footer() {
   return (
@@ -37,6 +38,7 @@ export function Footer() {
             <p className="text-sm text-white/75 max-w-md leading-relaxed">
               Village Issues Reporting and Management System connecting rural residents directly with Gram Panchayat departments for faster, accountable resolution of local infrastructure and civic concerns.
             </p>
+            <InstallPWAButton variant="footer" />
           </div>
 
           <div>

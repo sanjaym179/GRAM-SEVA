@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Link, NavLink } from 'react-router-dom';
+import { InstallPWAButton } from './InstallPWAButton';
 
 const NAV_LINKS = [
   { to: '/', label: 'Home' },
@@ -123,6 +124,7 @@ export function Navbar() {
             >
               File Complaint
             </Link>
+            <InstallPWAButton variant="mobile" />
           </nav>
         </div>
       )}

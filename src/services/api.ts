@@ -157,3 +157,22 @@ export async function deleteAdminComplaint(
   });
   return parseJsonResponse(res);
 }
+
+export async function updateAdminAccount(
+  token: string,
+  payload: {
+    fullName: string;
+    email: string;
+    newPassword?: string;
+  }
+): Promise<{ message: string; token: string; admin: AdminUser }> {
+  const res = await fetch('/api/admin/account', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse(res);
+}

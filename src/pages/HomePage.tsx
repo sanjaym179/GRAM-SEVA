@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { CategoryIcon } from '../components/CategoryIcon';
+import { InstallPWAButton } from '../components/InstallPWAButton';
 import { StatusIndicator } from '../components/StatusIndicator';
 import { fetchRecentComplaints, fetchStats } from '../services/api';
 import {
@@ -145,7 +146,7 @@ export function HomePage() {
                 Gram Seva gives villagers a direct, transparent channel to report road damage, water supply faults, drainage blockages, streetlights, and sanitation concerns—and follow every step until resolution.
               </p>
 
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3.5">
                 <Link
                   to="/file-complaint"
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#173B57] hover:bg-[#168C83] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F4A340]"
@@ -160,6 +161,7 @@ export function HomePage() {
                   <Search className="w-4 h-4 text-[#168C83]" aria-hidden="true" />
                   <span>Track My Reports</span>
                 </Link>
+                <InstallPWAButton variant="hero" />
               </div>
             </div>
 
