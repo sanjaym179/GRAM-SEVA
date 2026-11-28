@@ -48,3 +48,12 @@ Gram Seva is a responsive full-stack web application enabling village residents 
 - `GET /api/admin/complaints` — Search & filter complaints (requires Bearer token)
 - `PATCH /api/admin/complaints/:complaintId` — Update status, assigned department, and remarks (requires Bearer token)
 - `DELETE /api/admin/complaints/:complaintId` — Remove duplicate or invalid complaints (requires Bearer token)
+- `GET /api/app/apk-status` — Check whether an official Android APK package is hosted or configured
+- `GET /downloads/gram-seva.apk` — Download the official Android APK (`application/vnd.android.package-archive`)
+
+## Android APK Hosting
+
+To serve an official signed Android `.apk` directly when Android users click **Install Mobile App**:
+1. Place the compiled APK file at `downloads/gram-seva.apk`, **or**
+2. Set `ANDROID_APK_URL` in your environment variables / Secrets to an HTTPS URL hosting the APK.
+
