@@ -1,0 +1,23 @@
+server.port=8080
+
+# MySQL Database Configuration (use environment variables in production)
+spring.datasource.url=${MYSQL_URL:jdbc:mysql://localhost:3306/gram_seva_db?useSSL=false&serverTimezone=UTC}
+spring.datasource.username=${MYSQL_USERNAME:root}
+spring.datasource.password=${MYSQL_PASSWORD:}
+spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver
+
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.show-sql=false
+spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.MySQLDialect
+
+# File Uploads (5 MB limit)
+spring.servlet.multipart.max-file-size=5MB
+spring.servlet.multipart.max-request-size=6MB
+gramseva.upload.dir=./uploads
+
+# JWT Configuration (set a 256-bit secret in production)
+gramseva.jwt.secret=${JWT_SECRET:}
+gramseva.jwt.expiration-ms=43200000
+
+# Frontend CORS Allowed Origin
+gramseva.cors.allowed-origin=${APP_URL:http://localhost:3000}
