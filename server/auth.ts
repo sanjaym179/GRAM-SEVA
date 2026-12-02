@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 const TOKEN_SECRET = process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const CITIZEN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface AdminTokenPayload {
   userId: number;
@@ -12,8 +13,19 @@ export interface AdminTokenPayload {
   exp: number;
 }
 
+export interface CitizenTokenPayload {
+  userId: number;
+  citizenCode: string;
+  mobileNumber: string;
+  fullName: string;
+  email: string;
+  role: 'CITIZEN';
+  exp: number;
+}
+
 export interface AuthenticatedRequest extends Request {
   admin?: AdminTokenPayload;
+  citizen?: CitizenTokenPayload;
 }
 
 export function hashPassword(password: string): string {
@@ -90,6 +102,48 @@ export function verifyAdminToken(token: string): AdminTokenPayload | null {
   }
 }
 
+export function signCitizenToken(payload: Omit<CitizenTokenPayload, 'exp'>): string {
+  const fullPayload: CitizenTokenPayload = {
+    ...payload,
+    exp: Date.now() + CITIZEN_TOKEN_TTL_MS,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`citizen:${encodedPayload}`)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifyCitizenToken(token: string): CitizenTokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [encodedPayload, signature] = parts;
+  if (!encodedPayload || !signature) {
+    return null;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`citizen:${encodedPayload}`)
+    .digest('base64url');
+
+  if (!safeCompareStrings(signature, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as CitizenTokenPayload;
+    if (!parsed || parsed.role !== 'CITIZEN' || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
@@ -104,4 +158,59 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   }
   req.admin = payload;
   next();
+}
+
+export function optionalCitizen(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim();
+    const payload = verifyCitizenToken(token);
+    if (payload) {
+      req.citizen = payload;
+    }
+  }
+  next();
+}
+
+export function normalizeMobileNumber(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length > 10 && digits.startsWith('91')) {
+    return digits.slice(-10);
+  }
+  return digits;
+}
+
+export function maskMobileNumber(raw: string | null | undefined): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '—';
+  const digits = clean.replace(/\D/g, '');
+  if (digits.length < 6) {
+    return `${clean.slice(0, 2)}XXXX`;
+  }
+  return `${digits.slice(0, 2)}${'X'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
+}
+
+export function generateOtpCode(): string {
+  return String(crypto.randomInt(100000, 999999));
+}
+
+export function hashOtp(mobile: string, otp: string): string {
+  return crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`otp:${normalizeMobileNumber(mobile)}:${otp}`)
+    .digest('hex');
+}
+
+export function verifyOtpHash(mobile: string, otp: string, storedHash: string): boolean {
+  const candidate = hashOtp(mobile, otp);
+  return safeCompareStrings(candidate, storedHash);
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

@@ -8,6 +8,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -31,6 +32,8 @@ export interface InstallPWAButtonProps {
 interface ApkStatusResponse {
   available: boolean;
   source: 'local' | 'external' | 'none';
+  version?: string;
+  appId?: string;
   downloadUrl: string | null;
   fileSizeBytes: number | null;
 }
@@ -76,22 +79,23 @@ if (typeof window !== 'undefined') {
 
 export function InstallPWAButton({
   variant = 'default',
-  idleLabel = 'Install Mobile App',
+  idleLabel,
   className = '',
   showFeedback = true,
   onStatusChange,
 }: InstallPWAButtonProps) {
+  const { t } = useTranslation();
   const [, setVersion] = useState(0);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [modalState, setModalState] = useState<
     | null
     | { type: 'non-android' }
-    | { type: 'apk-success'; fileSizeBytes: number | null }
+    | { type: 'apk-success'; fileSizeBytes: number | null; version?: string }
     | { type: 'apk-missing' }
   >(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'info' | 'error';
-    text: string;
+    key: string;
   } | null>(null);
 
   useEffect(() => {
@@ -131,7 +135,7 @@ export function InstallPWAButton({
       setModalState({ type: 'non-android' });
       setFeedback({
         type: 'info',
-        text: 'Gram Seva mobile application is currently available for Android devices.',
+        key: 'pwa.nonAndroidMsg',
       });
       return;
     }
@@ -191,16 +195,20 @@ export function InstallPWAButton({
       notifySubscribers();
       setFeedback({
         type: 'success',
-        text: 'Gram Seva APK download started successfully!',
+        key: 'pwa.apkDownloadStarted',
       });
-      setModalState({ type: 'apk-success', fileSizeBytes: apkStatus.fileSizeBytes });
+      setModalState({
+        type: 'apk-success',
+        fileSizeBytes: apkStatus.fileSizeBytes,
+        version: apkStatus.version,
+      });
     } catch {
       sharedStatus = 'idle';
       setDownloadProgress(null);
       notifySubscribers();
       setFeedback({
         type: 'error',
-        text: 'Unable to download the Gram Seva APK right now. Please try again.',
+        key: 'pwa.apkDownloadError',
       });
     }
   };
@@ -218,7 +226,7 @@ export function InstallPWAButton({
         setModalState(null);
         setFeedback({
           type: 'success',
-          text: 'Gram Seva installed on your device!',
+          key: 'pwa.appInstalled',
         });
       } else {
         sharedStatus = 'idle';
@@ -233,25 +241,25 @@ export function InstallPWAButton({
   const buttonText =
     sharedStatus === 'downloading'
       ? downloadProgress !== null
-        ? `Downloading (${downloadProgress}%)...`
-        : 'Preparing APK...'
+        ? t('pwa.downloadingPct', { pct: downloadProgress })
+        : t('pwa.preparingApk')
       : sharedStatus === 'installing'
-        ? 'Installing...'
+        ? t('pwa.installing')
         : isInstalled
-          ? 'App Installed'
-          : idleLabel;
+          ? t('pwa.appInstalled')
+          : idleLabel || t('pwa.installMobileApp');
 
   const variantClasses =
     variant === 'hero'
       ? `inline-flex items-center gap-2 px-5 py-3 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           isInstalled
-            ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50]'
-            : 'border-[#168C83] bg-white hover:bg-[#168C83] text-[#168C83] hover:text-white'
+            ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+            : 'border-[#168C83] dark:border-[#2DD4BF] bg-white dark:bg-[#1D2D3D] hover:bg-[#168C83] dark:hover:bg-[#168C83] text-[#168C83] dark:text-[#2DD4BF] hover:text-white dark:hover:text-white'
         }`
       : variant === 'mobile'
         ? `mt-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
             isInstalled
-              ? 'bg-[#269B65]/15 text-[#1D7D50] border border-[#269B65]/30'
+              ? 'bg-[#269B65]/15 text-[#1D7D50] dark:text-[#34D399] border border-[#269B65]/30'
               : 'bg-[#F4A340] hover:bg-[#E5A12C] text-[#172B3A]'
           }`
         : variant === 'footer'
@@ -263,7 +271,7 @@ export function InstallPWAButton({
           : `inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
               isInstalled
                 ? 'bg-[#269B65] text-white'
-                : 'bg-[#173B57] hover:bg-[#168C83] text-white'
+                : 'bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] text-white'
             }`;
 
   const renderIcon = () => {
@@ -297,28 +305,28 @@ export function InstallPWAButton({
               variant === 'footer'
                 ? 'text-white/90'
                 : feedback.type === 'error'
-                  ? 'text-[#B93D3A]'
+                  ? 'text-[#B93D3A] dark:text-[#F87171]'
                   : feedback.type === 'success'
-                    ? 'text-[#1D7D50]'
-                    : 'text-[#173B57]'
+                    ? 'text-[#1D7D50] dark:text-[#34D399]'
+                    : 'text-[#173B57] dark:text-[#CBD5E1]'
             }`}
           >
-            {feedback.text}
+            {t(feedback.key)}
           </p>
         )}
       </div>
 
       {modalState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B3A]/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B3A]/60 dark:bg-black/70 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="apk-modal-title"
         >
-          <div className="w-full max-w-md rounded-xl bg-white border border-[#DCE5EC] p-6 text-[#172B3A]">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#DCE5EC]">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] p-6 text-[#172B3A] dark:text-[#F1F5F9]">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#DCE5EC] dark:border-[#283A4B]">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-[#173B57] text-white flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-lg bg-[#173B57] dark:bg-[#1D2D3D] text-white flex items-center justify-center shrink-0">
                   {modalState.type === 'apk-success' ? (
                     <CheckCircle2 className="w-5 h-5 text-[#269B65]" aria-hidden="true" />
                   ) : modalState.type === 'apk-missing' ? (
@@ -327,19 +335,19 @@ export function InstallPWAButton({
                     <Smartphone className="w-5 h-5 text-[#F4A340]" aria-hidden="true" />
                   )}
                 </div>
-                <h3 id="apk-modal-title" className="font-display font-bold text-lg">
+                <h3 id="apk-modal-title" className="font-display font-bold text-lg text-[#172B3A] dark:text-[#F1F5F9]">
                   {modalState.type === 'apk-success'
-                    ? 'Gram Seva APK Download Started'
+                    ? t('pwa.apkSuccessTitle')
                     : modalState.type === 'apk-missing'
-                      ? 'Android APK Package Not Uploaded'
-                      : 'Android Mobile App'}
+                      ? t('pwa.apkMissingTitle')
+                      : t('pwa.androidAppTitle')}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setModalState(null)}
-                aria-label="Close dialog"
-                className="w-8 h-8 rounded-lg border border-[#DCE5EC] flex items-center justify-center text-[#526170] hover:text-[#172B3A] cursor-pointer"
+                aria-label={t('pwa.close')}
+                className="w-8 h-8 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] flex items-center justify-center text-[#526170] dark:text-[#94A3B8] hover:text-[#172B3A] dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -347,20 +355,20 @@ export function InstallPWAButton({
 
             {modalState.type === 'non-android' && (
               <div className="mt-4 space-y-4">
-                <p className="text-sm text-[#172B3A] font-medium">
-                  Gram Seva mobile application is currently available for Android devices.
+                <p className="text-sm text-[#172B3A] dark:text-[#F1F5F9] font-medium">
+                  {t('pwa.nonAndroidMsg')}
                 </p>
-                <p className="text-xs text-[#526170] leading-relaxed">
-                  Open this website on an Android phone or tablet to download the official <code className="font-mono text-[#173B57]">gram-seva.apk</code> installer.
+                <p className="text-xs text-[#526170] dark:text-[#CBD5E1] leading-relaxed">
+                  {t('pwa.nonAndroidDesc')}
                 </p>
                 {deferredPrompt && (
                   <button
                     type="button"
                     onClick={handlePwaFallback}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#168C83] text-[#168C83] hover:bg-[#168C83] hover:text-white py-2 text-xs font-semibold transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#168C83] text-[#168C83] dark:text-[#2DD4BF] hover:bg-[#168C83] hover:text-white py-2 text-xs font-semibold transition-colors cursor-pointer"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>Install Web App on This Device</span>
+                    <span>{t('pwa.installWebApp')}</span>
                   </button>
                 )}
               </div>
@@ -368,21 +376,22 @@ export function InstallPWAButton({
 
             {modalState.type === 'apk-success' && (
               <div className="mt-4 space-y-4">
-                <div className="rounded-lg bg-[#269B65]/10 border border-[#269B65]/30 p-3.5 text-sm font-semibold text-[#1D7D50]">
-                  Gram Seva APK download started successfully!
+                <div className="rounded-lg bg-[#269B65]/10 border border-[#269B65]/30 p-3.5 text-sm font-semibold text-[#1D7D50] dark:text-[#34D399]">
+                  {t('pwa.apkDownloadStarted')}
+                  {modalState.version ? ` (v${modalState.version})` : ''}
                 </div>
-                <p className="text-sm text-[#172B3A] leading-relaxed">
-                  Once downloaded, open the APK file and tap Install to install Gram Seva on your Android device.
+                <p className="text-sm text-[#172B3A] dark:text-[#CBD5E1] leading-relaxed">
+                  {t('pwa.apkInstruction')}
                 </p>
-                <div className="rounded-lg bg-[#F4F7FA] border border-[#DCE5EC] p-3.5 text-xs text-[#526170] space-y-1.5">
-                  <p className="font-semibold text-[#172B3A] flex items-center gap-1.5">
+                <div className="rounded-lg bg-[#F4F7FA] dark:bg-[#1D2D3D] border border-[#DCE5EC] dark:border-[#283A4B] p-3.5 text-xs text-[#526170] dark:text-[#CBD5E1] space-y-1.5">
+                  <p className="font-semibold text-[#172B3A] dark:text-[#F1F5F9] flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 text-[#F4A340] shrink-0" aria-hidden="true" />
-                    <span>If Android prompts for permission:</span>
+                    <span>{t('pwa.unknownAppsTitle')}</span>
                   </p>
                   <ol className="list-decimal list-inside space-y-1">
-                    <li>Tap <strong>Settings</strong> on the security prompt.</li>
-                    <li>Enable <strong>Allow from this source</strong> (Install unknown apps) for your browser.</li>
-                    <li>Return and tap <strong>Install</strong> on the Android confirmation screen.</li>
+                    <li>{t('pwa.unknownAppsStep1')}</li>
+                    <li>{t('pwa.unknownAppsStep2')}</li>
+                    <li>{t('pwa.unknownAppsStep3')}</li>
                   </ol>
                 </div>
               </div>
@@ -390,11 +399,11 @@ export function InstallPWAButton({
 
             {modalState.type === 'apk-missing' && (
               <div className="mt-4 space-y-3">
-                <p className="text-sm text-[#172B3A]">
-                  The official signed <code className="font-mono text-[#173B57]">gram-seva.apk</code> file has not been added to the server yet.
+                <p className="text-sm text-[#172B3A] dark:text-[#F1F5F9]">
+                  {t('pwa.apkMissingDesc1')}
                 </p>
-                <p className="text-xs text-[#526170] leading-relaxed">
-                  To enable one-tap APK downloads, generate your signed APK (for example via PWABuilder using this app&apos;s URL) and either place it at <code className="font-mono">downloads/gram-seva.apk</code> or set <code className="font-mono">ANDROID_APK_URL</code> in Secrets.
+                <p className="text-xs text-[#526170] dark:text-[#CBD5E1] leading-relaxed">
+                  {t('pwa.apkMissingDesc2')}
                 </p>
                 {deferredPrompt && (
                   <button
@@ -403,7 +412,7 @@ export function InstallPWAButton({
                     className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#168C83] hover:bg-[#173B57] text-white py-2.5 text-xs font-semibold transition-colors cursor-pointer"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>Install Gram Seva via Browser Instead</span>
+                    <span>{t('pwa.installBrowserFallback')}</span>
                   </button>
                 )}
               </div>
@@ -412,9 +421,9 @@ export function InstallPWAButton({
             <button
               type="button"
               onClick={() => setModalState(null)}
-              className="mt-5 w-full rounded-lg bg-[#173B57] hover:bg-[#168C83] py-2.5 text-xs font-semibold text-white transition-colors cursor-pointer"
+              className="mt-5 w-full rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#1D2D3D] dark:hover:bg-[#168C83] py-2.5 text-xs font-semibold text-white transition-colors cursor-pointer"
             >
-              Close
+              {t('pwa.close')}
             </button>
           </div>
         </div>
