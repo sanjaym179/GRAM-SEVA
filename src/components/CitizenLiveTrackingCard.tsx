@@ -30,15 +30,6 @@ import {
 } from '../services/api';
 import type { ComplaintSummary, TrackingStatus } from '../types/complaint';
 import {
-  classifyGeolocationError,
-  HIGH_ACCURACY_GEO_OPTIONS,
-  haversineMeters,
-  inspectGeolocationCapability,
-  isEmbeddedIframe,
-  isGeolocationBlockedByPolicy,
-  logGpsDiagnostic,
-} from '../utils/geolocation';
-import {
   MapCameraSync,
   MapCircleOverlay,
   MapOverlayControls,
@@ -48,6 +39,23 @@ import {
 
 const PENDING_OFFLINE_KEY = 'gramseva_pending_live_gps';
 const LIVE_MAP_ID = 'citizen-live-tracking-map';
+
+const HIGH_ACCURACY_GEO_OPTIONS: PositionOptions = {
+  enableHighAccuracy: true,
+  maximumAge: 0,
+  timeout: 30000,
+};
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 interface PendingOfflineSync {
   complaintId: string;
@@ -75,9 +83,6 @@ type LiveGpsStatus =
   | 'paused'
   | 'stopped'
   | 'denied'
-  | 'policy_blocked'
-  | 'insecure'
-  | 'unsupported'
   | 'timeout'
   | 'unavailable';
 
@@ -146,14 +151,6 @@ export function CitizenLiveTrackingCard({
   const trackingStateRef = useRef(trackingState);
   trackingStateRef.current = trackingState;
   const lastBackendSyncRef = useRef<{ lat: number; lng: number; timeMs: number } | null>(null);
-
-  useEffect(() => {
-    void inspectGeolocationCapability().then((cap) => {
-      if (cap === 'policy_blocked' || cap === 'insecure') {
-        setGpsStatus(cap);
-      }
-    });
-  }, []);
 
   useEffect(() => {
     if (
@@ -313,13 +310,37 @@ export function CitizenLiveTrackingCard({
   }, [citizenToken, complaint.complaintId, onComplaintSynced, sessionDurationMinutes]);
 
   useEffect(() => {
+    let mounted = true;
+    let permStatusObj: PermissionStatus | null = null;
+
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((res) => {
+          if (!mounted) return;
+          permStatusObj = res;
+          res.onchange = () => {
+            if (!mounted) return;
+            if (res.state === 'denied' && watchIdRef.current !== null) {
+              setGpsStatus('denied');
+              void stopTracking(true);
+            }
+          };
+        })
+        .catch(() => {
+          // Permissions API unavailable
+        });
+    }
+
     return () => {
+      mounted = false;
+      if (permStatusObj) permStatusObj.onchange = null;
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
     };
-  }, []);
+  }, [stopTracking]);
 
   const syncPositionToServer = useCallback(
     async (lat: number, lng: number, acc: number | null, ts: string, force = false) => {
@@ -414,25 +435,12 @@ export function CitizenLiveTrackingCard({
       void logGpsPermissionEvent('unavailable', 'TRACK_PAGE');
       return;
     }
-    if (typeof window !== 'undefined' && !window.isSecureContext) {
-      setGpsStatus('insecure');
-      void logGpsPermissionEvent('unavailable', 'TRACK_PAGE');
-      return;
-    }
-    if (isGeolocationBlockedByPolicy()) {
-      setGpsStatus('policy_blocked');
-      void logGpsPermissionEvent('denied', 'TRACK_PAGE');
-      return;
-    }
 
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
 
-    logGpsDiagnostic('Starting citizen live tracking watchPosition', {
-      complaintId: complaint.complaintId,
-    });
     setTrackingState('ACTIVE');
     setGpsStatus('detecting');
 
@@ -452,19 +460,15 @@ export function CitizenLiveTrackingCard({
         void syncPositionToServer(lat, lng, acc, ts, lastBackendSyncRef.current === null);
       },
       (err) => {
-        const kind = classifyGeolocationError(err);
-        if (kind === 'denied' || kind === 'policy_blocked') {
-          setGpsStatus(kind);
+        if (err.code === 1) {
+          setGpsStatus('denied');
           setTrackingState('STOPPED');
           if (watchIdRef.current !== null) {
             navigator.geolocation.clearWatch(watchIdRef.current);
             watchIdRef.current = null;
           }
           void logGpsPermissionEvent('denied', 'TRACK_PAGE');
-        } else if (kind === 'insecure') {
-          setGpsStatus('insecure');
-          setTrackingState('STOPPED');
-        } else if (kind === 'timeout') {
+        } else if (err.code === 3) {
           setGpsStatus('timeout');
           void logGpsPermissionEvent('timeout', 'TRACK_PAGE');
         } else {
@@ -475,7 +479,7 @@ export function CitizenLiveTrackingCard({
       HIGH_ACCURACY_GEO_OPTIONS
     );
     watchIdRef.current = id;
-  }, [citizenToken, complaint.complaintId, consentChecked, syncPositionToServer, t]);
+  }, [citizenToken, consentChecked, syncPositionToServer, t]);
 
   const handleRefreshCurrentLocation = useCallback(() => {
     setSyncError(null);
@@ -485,14 +489,6 @@ export function CitizenLiveTrackingCard({
     }
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setGpsStatus('unavailable');
-      return;
-    }
-    if (typeof window !== 'undefined' && !window.isSecureContext) {
-      setGpsStatus('insecure');
-      return;
-    }
-    if (isGeolocationBlockedByPolicy()) {
-      setGpsStatus('policy_blocked');
       return;
     }
 
@@ -513,13 +509,14 @@ export function CitizenLiveTrackingCard({
         void syncPositionToServer(lat, lng, acc, ts, true);
       },
       (err) => {
-        const kind = classifyGeolocationError(err);
-        setGpsStatus(kind);
-        if (kind === 'denied' || kind === 'policy_blocked') {
+        if (err.code === 1) {
+          setGpsStatus('denied');
           void logGpsPermissionEvent('denied', 'TRACK_PAGE');
-        } else if (kind === 'timeout') {
+        } else if (err.code === 3) {
+          setGpsStatus('timeout');
           void logGpsPermissionEvent('timeout', 'TRACK_PAGE');
         } else {
+          setGpsStatus('unavailable');
           void logGpsPermissionEvent('unavailable', 'TRACK_PAGE');
         }
       },
@@ -585,20 +582,15 @@ export function CitizenLiveTrackingCard({
       case 'detecting':
         return t('gps.statusDetecting');
       case 'active':
-        return liveCoords ? t('gps.statusConnected') : t('gps.statusLiveActive');
+        return t('gps.statusLiveActive');
       case 'paused':
         return t('gps.statusLivePaused');
       case 'stopped':
         return t('gps.statusLiveStopped');
       case 'denied':
         return t('gps.statusDenied');
-      case 'policy_blocked':
-        return t('gps.statusPolicyBlocked');
-      case 'insecure':
-        return t('gps.statusInsecure');
       case 'timeout':
         return t('gps.statusTimeout');
-      case 'unsupported':
       case 'unavailable':
         return t('gps.statusUnavailable');
       default:
@@ -608,14 +600,10 @@ export function CitizenLiveTrackingCard({
 
   const isErrorState =
     gpsStatus === 'denied' ||
-    gpsStatus === 'policy_blocked' ||
-    gpsStatus === 'insecure' ||
-    gpsStatus === 'unsupported' ||
     gpsStatus === 'timeout' ||
     gpsStatus === 'unavailable';
 
   const trackingActive = trackingState === 'ACTIVE';
-  const standaloneHref = typeof window !== 'undefined' ? window.location.href : '/';
 
   return (
     <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 space-y-5 transition-colors">
@@ -794,31 +782,14 @@ export function CitizenLiveTrackingCard({
           <p className="font-semibold">
             {gpsStatus === 'denied'
               ? t('gps.statusDeniedMessage')
-              : gpsStatus === 'policy_blocked'
-                ? t('gps.policyBlockedMessage')
-                : gpsStatus === 'insecure'
-                  ? t('gps.insecureContextMessage')
-                  : gpsStatus === 'timeout'
-                    ? t('gps.timeoutMessage')
-                    : t('gps.unavailableMessage')}
+              : gpsStatus === 'timeout'
+                ? t('gps.statusTimeout')
+                : t('gps.statusUnavailable')}
           </p>
           {gpsStatus === 'denied' && (
             <p className="text-[11px] text-[#526170] dark:text-[#CBD5E1]">
               {t('gps.androidChromeHelp')}
             </p>
-          )}
-          {(gpsStatus === 'policy_blocked' || (gpsStatus === 'denied' && isEmbeddedIframe())) && (
-            <div>
-              <a
-                href={standaloneHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#173B57] hover:bg-[#168C83] text-white text-[11px] font-semibold transition-colors"
-              >
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                <span>{t('gps.openStandaloneBtn')}</span>
-              </a>
-            </div>
           )}
         </div>
       )}

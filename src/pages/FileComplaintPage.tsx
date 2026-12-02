@@ -49,6 +49,7 @@ interface FormState {
   category: string;
   priority: ComplaintPriority;
   location: string;
+  wardNumber: string;
   fullName: string;
   email: string;
   mobileNumber: string;
@@ -76,6 +77,7 @@ export function FileComplaintPage() {
     category: validInitialCategory,
     priority: 'Medium',
     location: '',
+    wardNumber: '',
     fullName: citizenProfile?.fullName || '',
     email: citizenProfile?.email || '',
     mobileNumber: citizenProfile?.mobileNumber || '',
@@ -89,6 +91,7 @@ export function FileComplaintPage() {
     deviceLongitude: null,
     accuracy: null,
     source: 'NONE',
+    street: '',
     villageArea: '',
     panchayat: '',
     taluk: '',
@@ -98,7 +101,6 @@ export function FileComplaintPage() {
     country: '',
     reverseDistrict: '',
     reverseVillage: '',
-    addressLine: '',
     locationVerified: false,
     trackingEnabled: false,
     trackingStatus: 'STOPPED',
@@ -319,10 +321,12 @@ export function FileComplaintPage() {
       formData.append('category', form.category);
       formData.append('priority', form.priority);
       formData.append('location', form.location.trim());
+      if (form.wardNumber.trim()) formData.append('wardNumber', form.wardNumber.trim());
       formData.append('fullName', form.fullName.trim());
       formData.append('email', form.email.trim());
       formData.append('mobileNumber', form.mobileNumber.trim());
       formData.append('villageName', form.villageName.trim());
+      if (gpsLocation.street) formData.append('street', gpsLocation.street);
       if (gpsLocation.panchayat) formData.append('panchayat', gpsLocation.panchayat);
       if (gpsLocation.taluk) formData.append('taluk', gpsLocation.taluk);
       if (gpsLocation.latitude !== null && gpsLocation.longitude !== null) {
@@ -454,6 +458,7 @@ export function FileComplaintPage() {
       category: COMPLAINT_CATEGORIES[0],
       priority: 'Medium',
       location: '',
+      wardNumber: '',
       fullName: citizenProfile?.fullName || '',
       email: citizenProfile?.email || '',
       mobileNumber: citizenProfile?.mobileNumber || '',
@@ -466,6 +471,7 @@ export function FileComplaintPage() {
       deviceLongitude: null,
       accuracy: null,
       source: 'NONE',
+      street: '',
       villageArea: '',
       panchayat: '',
       taluk: '',
@@ -475,7 +481,6 @@ export function FileComplaintPage() {
       country: '',
       reverseDistrict: '',
       reverseVillage: '',
-      addressLine: '',
       locationVerified: false,
       trackingEnabled: false,
       trackingStatus: 'STOPPED',
@@ -804,33 +809,54 @@ export function FileComplaintPage() {
               }}
             />
 
-            <div>
-              <label
-                htmlFor="location"
-                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
-              >
-                {t('fileComplaint.locationLabel')} <span className="text-[#D9534F]">*</span>
-              </label>
-              <input
-                id="location"
-                name="location"
-                type="text"
-                required
-                maxLength={250}
-                value={form.location}
-                onChange={(e) => handleFieldChange('location', e.target.value)}
-                placeholder={t('fileComplaint.locationPlaceholder')}
-                className={`${INPUT_BASE_CLASS} ${
-                  fieldErrorKeys.location
-                    ? 'border-[#D9534F]'
-                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
-                }`}
-              />
-              {resolveFieldError('location') && (
-                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
-                  {resolveFieldError('location')}
-                </p>
-              )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="location"
+                  className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
+                >
+                  {t('fileComplaint.locationLabel')} <span className="text-[#D9534F]">*</span>
+                </label>
+                <input
+                  id="location"
+                  name="location"
+                  type="text"
+                  required
+                  maxLength={250}
+                  value={form.location}
+                  onChange={(e) => handleFieldChange('location', e.target.value)}
+                  placeholder={t('fileComplaint.locationPlaceholder')}
+                  className={`${INPUT_BASE_CLASS} ${
+                    fieldErrorKeys.location
+                      ? 'border-[#D9534F]'
+                      : 'border-[#DCE5EC] dark:border-[#283A4B]'
+                  }`}
+                />
+                {resolveFieldError('location') && (
+                  <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
+                    {resolveFieldError('location')}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="wardNumber"
+                  className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
+                >
+                  {t('fileComplaint.wardLabel')}
+                </label>
+                <input
+                  id="wardNumber"
+                  name="wardNumber"
+                  type="text"
+                  maxLength={40}
+                  value={form.wardNumber}
+                  onChange={(e) => handleFieldChange('wardNumber', e.target.value)}
+                  placeholder={t('fileComplaint.wardPlaceholder')}
+                  className={`${INPUT_BASE_CLASS} border-[#DCE5EC] dark:border-[#283A4B]`}
+                />
+              </div>
             </div>
 
             <div>

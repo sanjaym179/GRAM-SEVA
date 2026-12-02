@@ -61,6 +61,7 @@ export interface ComplaintLocationData {
 export interface ReverseGeocodeResult {
   latitude: number;
   longitude: number;
+  street?: string;
   villageName: string;
   panchayatName?: string;
   taluk?: string;
@@ -103,6 +104,15 @@ export interface DuplicateLinkItem {
   targetVillage: string | null;
 }
 
+export interface ComplaintNotificationStatuses {
+  emailStatus: string;
+  emailProvider: string;
+  emailDeliveredAt: string | null;
+  smsStatus: string;
+  smsProvider: string;
+  smsDeliveredAt: string | null;
+}
+
 export interface ComplaintSummary {
   complaintId: string;
   citizenCode?: string | null;
@@ -111,7 +121,9 @@ export interface ComplaintSummary {
   category: ComplaintCategory;
   priority: ComplaintPriority;
   location: string;
+  street?: string | null;
   villageName: string;
+  wardNumber?: string | null;
   panchayat?: string | null;
   taluk?: string | null;
   latitude: number | null;
@@ -149,6 +161,7 @@ export interface ComplaintSummary {
   latestRemarks?: string | null;
   verification?: VerificationSummary;
   duplicateLinks?: DuplicateLinkItem[];
+  notificationStatuses?: ComplaintNotificationStatuses;
 }
 
 export interface ComplaintHistoryItem {
@@ -201,9 +214,6 @@ export interface DashboardStats {
   pendingVerificationCount?: number;
   suspiciousComplaintsCount?: number;
   duplicateComplaintsCount?: number;
-  smsSentCount?: number;
-  emailSentCount?: number;
-  failedNotificationsCount?: number;
   avgResolutionHours: number;
   avgResolutionDisplay: string;
   categoryBreakdown: Array<{ category: string; count: number }>;
@@ -213,12 +223,6 @@ export interface DashboardStats {
   gpsVerificationBreakdown?: Array<{ label: string; count: number }>;
   riskDistribution?: Array<{ riskLevel: string; count: number }>;
   monthlyTrends?: Array<{ month: string; total: number; resolved: number; flagged: number }>;
-  notificationDeliveryBreakdown?: Array<{
-    channel: string;
-    sent: number;
-    failed: number;
-    pendingConfig: number;
-  }>;
   villages: string[];
 }
 
@@ -256,119 +260,4 @@ export interface NotificationRecord {
   createdAt: string;
   deliveredAt?: string | null;
   readStatus: boolean;
-}
-
-export interface ProviderConfigStatus {
-  smsConfigured: boolean;
-  smsProvider: string;
-  smsRequiredEnvVars: string[];
-  emailConfigured: boolean;
-  emailProvider: string;
-  emailRequiredEnvVars: string[];
-  adminContactEmail: string;
-  adminContactPhone: string;
-}
-
-export interface AdminAuditLogItem {
-  auditId: number;
-  adminEmail: string;
-  adminName: string;
-  actionType: string;
-  targetComplaintId: string | null;
-  details: string;
-  createdAt: string;
-}
-
-export interface ApkStatusInfo {
-  available: boolean;
-  source: 'local' | 'external' | 'none';
-  version: string;
-  appId: string;
-  downloadUrl: string | null;
-  directFileUrl?: string | null;
-  fileSizeBytes: number | null;
-  updatedAt?: string | null;
-  mimeType: string;
-}
-
-export interface SystemHealthResponse {
-  status: 'ok' | 'degraded';
-  service: string;
-  uptimeSeconds: number;
-  httpsContext: boolean;
-  appUrl: string | null;
-  database: {
-    engine: string;
-    connected: boolean;
-    latencyMs: number | null;
-  };
-  googleMaps: {
-    serverKeyConfigured: boolean;
-    browserKeyConfigured: boolean;
-    configured: boolean;
-  };
-  sms: {
-    configured: boolean;
-    provider: string;
-  };
-  email: {
-    configured: boolean;
-    provider: string;
-  };
-  websocket: {
-    enabled: boolean;
-    adminClients: number;
-    authedAdminClients: number;
-    citizenClients: number;
-  };
-  androidApk: ApkStatusInfo;
-}
-
-export interface AdminSystemConfigResponse {
-  generatedAt: string;
-  googleMaps: {
-    configured: boolean;
-    serverKeyConfigured: boolean;
-    browserKeyConfigured: boolean;
-    requiredEnvVars: string[];
-  };
-  sms: {
-    configured: boolean;
-    provider: string;
-    fromConfigured: boolean;
-    requiredEnvVars: string[];
-  };
-  email: {
-    configured: boolean;
-    provider: string;
-    smtpHost: string | null;
-    smtpPort: number | null;
-    fromAddressConfigured: boolean;
-    requiredEnvVars: string[];
-  };
-  database: {
-    engine: string;
-    connected: boolean;
-    pathLabel: string;
-    complaintCount: number;
-    userCount: number;
-  };
-  androidApk: ApkStatusInfo & {
-    externalUrlConfigured: boolean;
-  };
-  backend: {
-    nodeVersion: string;
-    environment: string;
-    uptimeSeconds: number;
-    httpsRequestDetected: boolean;
-    appUrl: string | null;
-    jwtSecretConfigured: boolean;
-    permissionsPolicy: string;
-    websocket: {
-      enabled: boolean;
-      adminClients: number;
-      authedAdminClients: number;
-      citizenClients: number;
-    };
-  };
 }

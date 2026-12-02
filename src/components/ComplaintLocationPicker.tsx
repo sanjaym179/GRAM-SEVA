@@ -33,16 +33,6 @@ import {
 } from '../services/api';
 import type { LocationSource } from '../types/complaint';
 import {
-  classifyGeolocationError,
-  type GeolocationPermissionLevel,
-  HIGH_ACCURACY_GEO_OPTIONS,
-  haversineMeters,
-  inspectGeolocationCapability,
-  isEmbeddedIframe,
-  isGeolocationBlockedByPolicy,
-  logGpsDiagnostic,
-} from '../utils/geolocation';
-import {
   MapCameraSync,
   MapCircleOverlay,
   MapOverlayControls,
@@ -59,6 +49,7 @@ export interface GpsLocationState {
   deviceLongitude: number | null;
   accuracy: number | null;
   source: LocationSource;
+  street: string;
   villageArea: string;
   panchayat: string;
   taluk: string;
@@ -68,7 +59,6 @@ export interface GpsLocationState {
   country: string;
   reverseDistrict?: string;
   reverseVillage?: string;
-  addressLine?: string;
   locationVerified?: boolean;
   trackingEnabled?: boolean;
   trackingStatus?: 'ACTIVE' | 'PAUSED' | 'STOPPED';
@@ -84,16 +74,30 @@ type DetectionStatus =
   | 'updated'
   | 'manual'
   | 'denied'
-  | 'policy_blocked'
-  | 'insecure'
-  | 'unsupported'
   | 'timeout'
   | 'unavailable';
 
 interface ComplaintLocationPickerProps {
   value: GpsLocationState;
   onChange: (next: GpsLocationState) => void;
-  onAddressAutofill: (autofill: { addressLine?: string; villageName?: string }) => void;
+  onAddressAutofill: (autofill: { addressLine?: string; villageName?: string; street?: string }) => void;
+}
+
+const HIGH_ACCURACY_GEO_OPTIONS: PositionOptions = {
+  enableHighAccuracy: true,
+  maximumAge: 0,
+  timeout: 30000,
+};
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 const PICKER_MAP_ID = 'complaint-picker-map';
@@ -114,7 +118,7 @@ export function ComplaintLocationPicker({
         : 'detected'
       : 'idle'
   );
-  const [permissionState, setPermissionState] = useState<GeolocationPermissionLevel>('prompt');
+  const [permissionState, setPermissionState] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>('prompt');
   const [liveState, setLiveState] = useState<'STOPPED' | 'ACTIVE' | 'PAUSED'>(
     value.trackingEnabled ? 'ACTIVE' : 'STOPPED'
   );
@@ -196,14 +200,6 @@ export function ComplaintLocationPicker({
       const targetLng = shouldKeepManualPin ? curr.longitude! : roundedLng;
       const nextSource: LocationSource = shouldKeepManualPin ? 'MANUAL' : source;
 
-      logGpsDiagnostic('Applying coordinates', {
-        source: nextSource,
-        lat: targetLat,
-        lng: targetLng,
-        accuracy: roundedAcc,
-        isDeviceFix: Boolean(options.isDeviceFix),
-      });
-
       setCameraFocus({ lat: targetLat, lng: targetLng });
 
       const optimistic: GpsLocationState = {
@@ -214,7 +210,6 @@ export function ComplaintLocationPicker({
         deviceLongitude: deviceLng,
         accuracy: roundedAcc ?? curr.accuracy,
         source: nextSource,
-        addressLine: curr.addressLine || `${targetLat.toFixed(6)}, ${targetLng.toFixed(6)}`,
         locationVerified: true,
         trackingEnabled: nextSource === 'LIVE_TRACKING' ? true : curr.trackingEnabled,
         lastUpdatedAt: fixTimestamp,
@@ -258,6 +253,7 @@ export function ComplaintLocationPicker({
           deviceLongitude: deviceLng,
           accuracy: roundedAcc ?? latestValueRef.current.accuracy,
           source: nextSource,
+          street: geo.street || latestValueRef.current.street,
           villageArea: geo.villageName || latestValueRef.current.villageArea,
           panchayat: geo.panchayatName || latestValueRef.current.panchayat,
           taluk: geo.taluk || latestValueRef.current.taluk,
@@ -267,20 +263,17 @@ export function ComplaintLocationPicker({
           country: geo.country || latestValueRef.current.country,
           reverseDistrict: geo.district || latestValueRef.current.reverseDistrict,
           reverseVillage: geo.villageName || latestValueRef.current.reverseVillage,
-          addressLine: geo.addressLine || latestValueRef.current.addressLine,
           locationVerified: true,
           lastUpdatedAt: fixTimestamp,
         });
-        if (!shouldKeepManualPin || !curr.villageArea) {
+        if (!shouldKeepManualPin || !curr.villageArea || !curr.street) {
           onAddressAutofill({
             addressLine: geo.addressLine,
             villageName: geo.villageName,
+            street: geo.street,
           });
         }
-      } catch (err) {
-        logGpsDiagnostic('Reverse geocoding failed', {
-          error: err instanceof Error ? err.message : 'Unknown error',
-        });
+      } catch {
         setGeocodeOfflineNotice(true);
       } finally {
         setStatus(
@@ -307,6 +300,7 @@ export function ComplaintLocationPicker({
       longitude: place.longitude,
       accuracy: null,
       source: 'MANUAL',
+      street: place.street || latestValueRef.current.street,
       villageArea: place.villageName || latestValueRef.current.villageArea,
       panchayat: place.panchayatName || latestValueRef.current.panchayat,
       taluk: place.taluk || latestValueRef.current.taluk,
@@ -316,13 +310,13 @@ export function ComplaintLocationPicker({
       country: place.country || 'India',
       reverseDistrict: place.district || latestValueRef.current.reverseDistrict,
       reverseVillage: place.villageName || latestValueRef.current.reverseVillage,
-      addressLine: place.addressLine || latestValueRef.current.addressLine,
       locationVerified: true,
       lastUpdatedAt: nowIso,
     });
     onAddressAutofill({
       addressLine: place.addressLine,
       villageName: place.villageName,
+      street: place.street,
     });
     setStatus('manual');
   };
@@ -338,27 +332,6 @@ export function ComplaintLocationPicker({
         setShowMap(true);
         return;
       }
-
-      if (typeof window !== 'undefined' && !window.isSecureContext) {
-        setStatus('insecure');
-        setPermissionState('insecure');
-        recordPermissionTelemetry('unavailable');
-        setShowMap(true);
-        return;
-      }
-
-      if (isGeolocationBlockedByPolicy()) {
-        setStatus('policy_blocked');
-        setPermissionState('policy_blocked');
-        recordPermissionTelemetry('denied');
-        setShowMap(true);
-        return;
-      }
-
-      logGpsDiagnostic('Requesting high-accuracy position', {
-        isManualRefresh,
-        options: HIGH_ACCURACY_GEO_OPTIONS,
-      });
 
       setStatus('detecting');
       navigator.geolocation.getCurrentPosition(
@@ -378,20 +351,15 @@ export function ComplaintLocationPicker({
           );
         },
         (err) => {
-          const kind = classifyGeolocationError(err);
-          setStatus(kind);
-          if (kind === 'denied') {
+          if (err.code === 1) {
+            setStatus('denied');
             setPermissionState('denied');
             recordPermissionTelemetry('denied');
-          } else if (kind === 'policy_blocked') {
-            setPermissionState('policy_blocked');
-            recordPermissionTelemetry('denied');
-          } else if (kind === 'insecure') {
-            setPermissionState('insecure');
-            recordPermissionTelemetry('unavailable');
-          } else if (kind === 'timeout') {
+          } else if (err.code === 3) {
+            setStatus('timeout');
             recordPermissionTelemetry('timeout');
           } else {
+            setStatus('unavailable');
             recordPermissionTelemetry('unavailable');
           }
           setShowMap(true);
@@ -402,70 +370,66 @@ export function ComplaintLocationPicker({
     [applyCoordinates, recordPermissionTelemetry]
   );
 
-  // Inspect browser capability + permissions; only auto-detect if already granted
+  // Inspect browser permissions and auto-detect if already granted
   useEffect(() => {
     let mounted = true;
     let statusObj: PermissionStatus | null = null;
 
-    void inspectGeolocationCapability().then((cap) => {
-      if (!mounted) return;
-      setPermissionState(cap);
-      logGpsDiagnostic('Permission state inspected', {
-        permission: cap,
-        inIframe: isEmbeddedIframe(),
-        isSecureContext: typeof window !== 'undefined' ? window.isSecureContext : true,
-      });
-
-      if (cap === 'policy_blocked' || cap === 'insecure') {
-        setStatus(cap);
-        setShowMap(true);
-        return;
-      }
-
-      if (
-        cap === 'granted' &&
-        !autoDetectTriggeredRef.current &&
-        !userClearedRef.current &&
-        latestValueRef.current.latitude === null &&
-        latestValueRef.current.longitude === null
-      ) {
-        autoDetectTriggeredRef.current = true;
-        handleDetectGps(false);
-      }
-
-      if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-        navigator.permissions
-          .query({ name: 'geolocation' })
-          .then((res) => {
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((res) => {
+          if (!mounted) return;
+          statusObj = res;
+          setPermissionState(res.state as 'prompt' | 'granted' | 'denied');
+          if (
+            res.state === 'granted' &&
+            !autoDetectTriggeredRef.current &&
+            !userClearedRef.current &&
+            latestValueRef.current.latitude === null &&
+            latestValueRef.current.longitude === null
+          ) {
+            autoDetectTriggeredRef.current = true;
+            handleDetectGps(false);
+          }
+          res.onchange = () => {
             if (!mounted) return;
-            statusObj = res;
-            res.onchange = () => {
-              if (!mounted) return;
-              const nextState = res.state as GeolocationPermissionLevel;
-              setPermissionState(nextState);
-              if (nextState === 'granted' && latestValueRef.current.deviceLatitude === null) {
-                handleDetectGps(false);
+            const nextState = res.state as 'prompt' | 'granted' | 'denied';
+            setPermissionState(nextState);
+            if (nextState === 'granted' && latestValueRef.current.deviceLatitude === null) {
+              handleDetectGps(false);
+            } else if (nextState === 'denied' && watchIdRef.current !== null) {
+              if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+                navigator.geolocation.clearWatch(watchIdRef.current);
               }
-            };
-          })
-          .catch(() => {
-            // Ignore Permissions API onchange failure
-          });
-      }
-    });
+              watchIdRef.current = null;
+              setLiveState('STOPPED');
+              setTrackingBanner('stopped');
+              setStatus('denied');
+              onChange({
+                ...latestValueRef.current,
+                trackingEnabled: false,
+                trackingStatus: 'STOPPED',
+              });
+            }
+          };
+        })
+        .catch(() => {
+          // Permissions API unsupported
+        });
+    }
 
     return () => {
       mounted = false;
       if (statusObj) statusObj.onchange = null;
     };
-  }, [handleDetectGps]);
+  }, [handleDetectGps, onChange]);
 
   const stopLiveTracking = useCallback(() => {
     if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
-    logGpsDiagnostic('Stopped live watchPosition');
     setLiveState('STOPPED');
     setTrackingBanner('stopped');
     onChange({
@@ -480,7 +444,6 @@ export function ComplaintLocationPicker({
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
-    logGpsDiagnostic('Paused live watchPosition');
     setLiveState('PAUSED');
     setTrackingBanner('paused');
     onChange({
@@ -501,26 +464,12 @@ export function ComplaintLocationPicker({
       setShowMap(true);
       return;
     }
-    if (typeof window !== 'undefined' && !window.isSecureContext) {
-      setStatus('insecure');
-      setPermissionState('insecure');
-      setShowMap(true);
-      return;
-    }
-    if (isGeolocationBlockedByPolicy()) {
-      setStatus('policy_blocked');
-      setPermissionState('policy_blocked');
-      recordPermissionTelemetry('denied');
-      setShowMap(true);
-      return;
-    }
 
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
 
-    logGpsDiagnostic('Starting continuous watchPosition', HIGH_ACCURACY_GEO_OPTIONS as Record<string, unknown>);
     setLiveState('ACTIVE');
     setTrackingBanner('active');
     setStatus('detecting');
@@ -552,15 +501,16 @@ export function ComplaintLocationPicker({
         );
       },
       (err) => {
-        const kind = classifyGeolocationError(err);
-        setStatus(kind);
-        if (kind === 'denied' || kind === 'policy_blocked') {
-          setPermissionState(kind);
+        if (err.code === 1) {
+          setStatus('denied');
+          setPermissionState('denied');
           recordPermissionTelemetry('denied');
           stopLiveTracking();
-        } else if (kind === 'timeout') {
+        } else if (err.code === 3) {
+          setStatus('timeout');
           recordPermissionTelemetry('timeout');
         } else {
+          setStatus('unavailable');
           recordPermissionTelemetry('unavailable');
         }
       },
@@ -595,6 +545,7 @@ export function ComplaintLocationPicker({
       const geo = await reverseGeocode(value.latitude, value.longitude, language);
       onChange({
         ...value,
+        street: geo.street || value.street,
         villageArea: geo.villageName || value.villageArea,
         panchayat: geo.panchayatName || value.panchayat,
         taluk: geo.taluk || value.taluk,
@@ -604,7 +555,6 @@ export function ComplaintLocationPicker({
         country: geo.country || value.country,
         reverseDistrict: geo.district || value.reverseDistrict,
         reverseVillage: geo.villageName || value.reverseVillage,
-        addressLine: geo.addressLine || value.addressLine,
         locationVerified: true,
         lastUpdatedAt: new Date().toISOString(),
       });
@@ -612,6 +562,7 @@ export function ComplaintLocationPicker({
         onAddressAutofill({
           addressLine: geo.addressLine,
           villageName: geo.villageName,
+          street: geo.street,
         });
       }
       setStatus('updated');
@@ -638,6 +589,7 @@ export function ComplaintLocationPicker({
       deviceLongitude: null,
       accuracy: null,
       source: 'NONE',
+      street: '',
       villageArea: '',
       panchayat: '',
       taluk: '',
@@ -647,7 +599,6 @@ export function ComplaintLocationPicker({
       country: '',
       reverseDistrict: '',
       reverseVillage: '',
-      addressLine: '',
       locationVerified: false,
       trackingEnabled: false,
       trackingStatus: 'STOPPED',
@@ -659,13 +610,7 @@ export function ComplaintLocationPicker({
   const hasCoords = value.latitude !== null && value.longitude !== null;
   const hasDeviceCoords = value.deviceLatitude !== null && value.deviceLongitude !== null;
   const isBusy = status === 'detecting' || status === 'geocoding' || verifyingLocation;
-  const isErrorStatus =
-    status === 'denied' ||
-    status === 'policy_blocked' ||
-    status === 'insecure' ||
-    status === 'unsupported' ||
-    status === 'timeout' ||
-    status === 'unavailable';
+  const isErrorStatus = status === 'denied' || status === 'timeout' || status === 'unavailable';
   const isPoorAccuracy = value.accuracy !== null && value.accuracy > 100;
 
   const handleCopyCoordinates = async () => {
@@ -682,7 +627,7 @@ export function ComplaintLocationPicker({
   const handleShareLocation = async () => {
     if (!hasCoords) return;
     const url = buildGoogleMapsViewUrl(value.latitude!, value.longitude!);
-    const shareText = `${value.addressLine || value.villageArea || 'Gram Seva Location'} — ${url}`;
+    const shareText = `${value.villageArea || 'Gram Seva Location'} — ${url}`;
     try {
       if (typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({
@@ -728,20 +673,15 @@ export function ComplaintLocationPicker({
       case 'geocoding':
         return t('gps.statusGeocoding');
       case 'detected':
-        return hasDeviceCoords ? t('gps.statusConnected') : t('gps.statusDetected');
+        return t('gps.statusDetected');
       case 'updated':
         return t('gps.statusUpdated');
       case 'manual':
         return t('gps.statusManual');
       case 'denied':
         return t('gps.statusDenied');
-      case 'policy_blocked':
-        return t('gps.statusPolicyBlocked');
-      case 'insecure':
-        return t('gps.statusInsecure');
       case 'timeout':
         return t('gps.statusTimeout');
-      case 'unsupported':
       case 'unavailable':
         return t('gps.statusUnavailable');
       default:
@@ -755,10 +695,6 @@ export function ComplaintLocationPicker({
         return t('gps.permissionGranted');
       case 'denied':
         return t('gps.statusDenied');
-      case 'policy_blocked':
-        return t('gps.statusPolicyBlocked');
-      case 'insecure':
-        return t('gps.statusInsecure');
       case 'unsupported':
         return t('gps.statusUnavailable');
       default:
@@ -772,7 +708,6 @@ export function ComplaintLocationPicker({
   const complaintPinPosition = hasCoords
     ? { lat: value.latitude!, lng: value.longitude! }
     : null;
-  const standaloneHref = typeof window !== 'undefined' ? window.location.href : '/';
 
   return (
     <div className="rounded-xl border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] p-4 sm:p-5 space-y-4 transition-colors">
@@ -1012,13 +947,9 @@ export function ComplaintLocationPicker({
               <p className="font-semibold">
                 {status === 'denied'
                   ? t('gps.statusDeniedMessage')
-                  : status === 'policy_blocked'
-                    ? t('gps.policyBlockedMessage')
-                    : status === 'insecure'
-                      ? t('gps.insecureContextMessage')
-                      : status === 'timeout'
-                        ? t('gps.timeoutMessage')
-                        : t('gps.unavailableMessage')}
+                  : status === 'timeout'
+                    ? t('gps.statusTimeout')
+                    : t('gps.statusUnavailable')}
               </p>
               <p className="text-[#526170] dark:text-[#CBD5E1] leading-relaxed">
                 {t('gps.enableHelp')}
@@ -1027,19 +958,6 @@ export function ComplaintLocationPicker({
                 <p className="text-[11px] text-[#526170] dark:text-[#94A3B8]">
                   {t('gps.androidChromeHelp')}
                 </p>
-              )}
-              {(status === 'policy_blocked' || (status === 'denied' && isEmbeddedIframe())) && (
-                <div className="pt-0.5">
-                  <a
-                    href={standaloneHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#173B57] hover:bg-[#168C83] text-white text-[11px] font-semibold transition-colors"
-                  >
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    <span>{t('gps.openStandaloneBtn')}</span>
-                  </a>
-                </div>
               )}
             </div>
           </div>
@@ -1253,12 +1171,12 @@ export function ComplaintLocationPicker({
           </span>
         </div>
 
-        <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 col-span-2 sm:col-span-3 lg:col-span-4">
+        <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2">
           <span className="block text-[11px] text-[#526170] dark:text-[#94A3B8]">
-            {t('gps.currentAddressLabel')}
+            {t('gps.street')}
           </span>
-          <span className="font-medium text-[#172B3A] dark:text-[#F1F5F9] block break-words">
-            {value.addressLine || '—'}
+          <span className="font-semibold text-[#172B3A] dark:text-[#F1F5F9] truncate block">
+            {value.street || '—'}
           </span>
         </div>
 

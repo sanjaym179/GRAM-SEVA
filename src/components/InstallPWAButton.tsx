@@ -32,8 +32,6 @@ export interface InstallPWAButtonProps {
 interface ApkStatusResponse {
   available: boolean;
   source: 'local' | 'external' | 'none';
-  version?: string;
-  appId?: string;
   downloadUrl: string | null;
   fileSizeBytes: number | null;
 }
@@ -90,7 +88,7 @@ export function InstallPWAButton({
   const [modalState, setModalState] = useState<
     | null
     | { type: 'non-android' }
-    | { type: 'apk-success'; fileSizeBytes: number | null; version?: string }
+    | { type: 'apk-success'; fileSizeBytes: number | null }
     | { type: 'apk-missing' }
   >(null);
   const [feedback, setFeedback] = useState<{
@@ -200,7 +198,6 @@ export function InstallPWAButton({
       setModalState({
         type: 'apk-success',
         fileSizeBytes: apkStatus.fileSizeBytes,
-        version: apkStatus.version,
       });
     } catch {
       sharedStatus = 'idle';
@@ -378,7 +375,6 @@ export function InstallPWAButton({
               <div className="mt-4 space-y-4">
                 <div className="rounded-lg bg-[#269B65]/10 border border-[#269B65]/30 p-3.5 text-sm font-semibold text-[#1D7D50] dark:text-[#34D399]">
                   {t('pwa.apkDownloadStarted')}
-                  {modalState.version ? ` (v${modalState.version})` : ''}
                 </div>
                 <p className="text-sm text-[#172B3A] dark:text-[#CBD5E1] leading-relaxed">
                   {t('pwa.apkInstruction')}

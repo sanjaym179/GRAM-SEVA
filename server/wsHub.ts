@@ -29,8 +29,7 @@ export type AdminRealtimeEvent =
         severity: 'info' | 'warning' | 'critical';
         createdAt: string;
       };
-    }
-  | { type: 'notification:updated'; notificationId: number; deliveryStatus: string };
+    };
 
 export type CitizenRealtimeEvent = {
   type: 'citizen:notification';
@@ -45,23 +44,8 @@ export type CitizenRealtimeEvent = {
   };
 };
 
-const allAdminClients = new Set<AdminSocket>();
 const authedAdminClients = new Set<AdminSocket>();
 const citizenClients = new Set<CitizenSocket>();
-
-export function getWebSocketStats(): {
-  enabled: boolean;
-  adminClients: number;
-  authedAdminClients: number;
-  citizenClients: number;
-} {
-  return {
-    enabled: true,
-    adminClients: allAdminClients.size,
-    authedAdminClients: authedAdminClients.size,
-    citizenClients: citizenClients.size,
-  };
-}
 
 export function initAdminWebSocketServer(httpServer: HttpServer): void {
   const adminWss = new WebSocketServer({ noServer: true });
@@ -86,7 +70,6 @@ export function initAdminWebSocketServer(httpServer: HttpServer): void {
     for (const raw of adminWss.clients) {
       const client = raw as AdminSocket;
       if (client.isAlive === false) {
-        allAdminClients.delete(client);
         authedAdminClients.delete(client);
         client.terminate();
         continue;
@@ -120,7 +103,6 @@ export function initAdminWebSocketServer(httpServer: HttpServer): void {
     const ws = rawWs as AdminSocket;
     ws.isAlive = true;
     ws.isAdminAuthed = false;
-    allAdminClients.add(ws);
 
     const authTimeout = setTimeout(() => {
       if (!ws.isAdminAuthed && ws.readyState === WebSocket.OPEN) {
@@ -154,13 +136,11 @@ export function initAdminWebSocketServer(httpServer: HttpServer): void {
 
     ws.on('close', () => {
       clearTimeout(authTimeout);
-      allAdminClients.delete(ws);
       authedAdminClients.delete(ws);
     });
 
     ws.on('error', () => {
       clearTimeout(authTimeout);
-      allAdminClients.delete(ws);
       authedAdminClients.delete(ws);
     });
   });

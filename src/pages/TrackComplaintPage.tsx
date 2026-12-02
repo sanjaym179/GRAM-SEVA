@@ -365,6 +365,7 @@ export function TrackComplaintPage() {
                   </p>
                   <p className="text-xs text-[#526170] dark:text-[#94A3B8]">
                     {complaint.villageName}
+                    {complaint.wardNumber ? `, ${complaint.wardNumber}` : ''}
                     {complaint.panchayat ? `, ${complaint.panchayat}` : ''}
                     {complaint.taluk ? `, ${complaint.taluk}` : ''}
                     {complaint.district ? `, ${complaint.district}` : ''}

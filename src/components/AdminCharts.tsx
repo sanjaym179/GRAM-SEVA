@@ -307,22 +307,6 @@ export function AdminCharts({ stats }: { stats: DashboardStats }) {
               </div>
             ))}
           </div>
-
-          <div className="pt-3 border-t border-[#DCE5EC] dark:border-[#283A4B] space-y-2 text-xs">
-            <p className="font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
-              {t('admin.charts.deliveryHealthLabel')}
-            </p>
-            {(stats.notificationDeliveryBreakdown ?? []).map((n) => (
-              <div key={n.channel} className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono font-semibold text-[#173B57] dark:text-[#2DD4BF]">
-                  {n.channel}
-                </span>
-                <span className="font-mono tabular-nums text-[#526170] dark:text-[#CBD5E1]">
-                  {n.sent} sent · {n.pendingConfig} pending · {n.failed} failed
-                </span>
-              </div>
-            ))}
-          </div>
         </div>
       </div>
     </div>

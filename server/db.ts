@@ -7,20 +7,7 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-function resolveDatabasePath(): string {
-  const raw = process.env.DATABASE_URL?.trim();
-  if (raw && !raw.includes('://') && (raw.endsWith('.db') || raw.endsWith('.sqlite'))) {
-    const resolved = path.resolve(process.cwd(), raw);
-    const parent = path.dirname(resolved);
-    if (!fs.existsSync(parent)) {
-      fs.mkdirSync(parent, { recursive: true });
-    }
-    return resolved;
-  }
-  return path.join(DATA_DIR, 'gram_seva.db');
-}
-
-export const DB_PATH = resolveDatabasePath();
+const DB_PATH = path.join(DATA_DIR, 'gram_seva.db');
 export const db = new DatabaseSync(DB_PATH);
 
 db.exec('PRAGMA journal_mode = WAL;');
@@ -49,6 +36,8 @@ db.exec(`
     priority TEXT NOT NULL,
     location TEXT NOT NULL,
     village_name TEXT NOT NULL,
+    street TEXT,
+    ward_number TEXT,
     panchayat TEXT,
     taluk TEXT,
     latitude REAL,
@@ -162,16 +151,6 @@ db.exec(`
     read_status INTEGER NOT NULL DEFAULT 0
   );
 
-  CREATE TABLE IF NOT EXISTS admin_audit_logs (
-    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    admin_email TEXT NOT NULL,
-    admin_name TEXT NOT NULL,
-    action_type TEXT NOT NULL,
-    target_complaint_id TEXT,
-    details TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-
   CREATE TABLE IF NOT EXISTS complaint_gps_tracking (
     tracking_id INTEGER PRIMARY KEY AUTOINCREMENT,
     citizen_id TEXT NOT NULL,
@@ -183,6 +162,7 @@ db.exec(`
     gps_accuracy REAL,
     location_source TEXT NOT NULL DEFAULT 'NONE',
     village TEXT,
+    street TEXT,
     panchayat TEXT,
     taluk TEXT,
     district TEXT,
@@ -204,6 +184,7 @@ db.exec(`
     accuracy REAL,
     address TEXT,
     village TEXT,
+    street TEXT,
     gram_panchayat TEXT,
     taluk TEXT,
     district TEXT,
@@ -262,6 +243,8 @@ function ensureColumnMigrations(): void {
     ).map((col) => col.name)
   );
   const complaintMigrations: Array<[string, string]> = [
+    ['street', 'ALTER TABLE complaints ADD COLUMN street TEXT'],
+    ['ward_number', 'ALTER TABLE complaints ADD COLUMN ward_number TEXT'],
     ['panchayat', 'ALTER TABLE complaints ADD COLUMN panchayat TEXT'],
     ['taluk', 'ALTER TABLE complaints ADD COLUMN taluk TEXT'],
     ['latitude', 'ALTER TABLE complaints ADD COLUMN latitude REAL'],
@@ -292,6 +275,24 @@ function ensureColumnMigrations(): void {
     if (!complaintCols.has(colName)) {
       db.exec(ddl);
     }
+  }
+
+  const gpsTrackingCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(complaint_gps_tracking)').all() as Array<{ name: string }>
+    ).map((col) => col.name)
+  );
+  if (!gpsTrackingCols.has('street')) {
+    db.exec('ALTER TABLE complaint_gps_tracking ADD COLUMN street TEXT');
+  }
+
+  const citizenLocCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(citizen_locations)').all() as Array<{ name: string }>
+    ).map((col) => col.name)
+  );
+  if (!citizenLocCols.has('street')) {
+    db.exec('ALTER TABLE citizen_locations ADD COLUMN street TEXT');
   }
 }
 

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
-  BellRing,
   CheckCircle2,
   Eye,
   KeyRound,
@@ -11,7 +10,6 @@ import {
   MapPin,
   RefreshCw,
   Search,
-  Settings,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -20,8 +18,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AdminCharts } from '../components/AdminCharts';
 import { AdminGpsTrackingSection } from '../components/AdminGpsTrackingSection';
-import { AdminNotificationsPanel } from '../components/AdminNotificationsPanel';
-import { AdminSystemConfigPanel } from '../components/AdminSystemConfigPanel';
 import { AdminVerificationPanel } from '../components/AdminVerificationPanel';
 import { PriorityText, StatusIndicator } from '../components/StatusIndicator';
 import { useAdminAuth } from '../context/AuthContext';
@@ -32,7 +28,6 @@ import {
   fetchAdminComplaintDetail,
   fetchAdminComplaints,
   fetchAdminLocations,
-  fetchStats,
   loginAdmin,
   setupAdminAccount,
   updateAdminAccount,
@@ -90,7 +85,7 @@ export function AdminDashboardPage() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeSection, setActiveSection] = useState<
-    'all' | 'analytics' | 'complaints' | 'verification' | 'notifications' | 'system'
+    'all' | 'analytics' | 'complaints' | 'verification'
   >('all');
 
   // Filters
@@ -250,15 +245,13 @@ export function AdminDashboardPage() {
             );
             if (msg.type === 'complaint:updated') {
               void loadComplaints();
-            } else {
-              void fetchStats().then(setStats).catch(() => {});
             }
           } else if (msg.type === 'complaint:deleted' && msg.complaintId) {
             setAllMapComplaints((prev) =>
               prev.filter((c) => c.complaintId !== msg.complaintId)
             );
             void loadComplaints();
-          } else if (msg.type === 'admin:alert' || msg.type === 'notification:updated') {
+          } else if (msg.type === 'admin:alert') {
             void loadComplaints();
           }
         } catch {
@@ -628,6 +621,22 @@ export function AdminDashboardPage() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
           <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
             <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
+              {t('admin.kpiPending')}
+            </p>
+            <p className="mt-1.5 font-display font-bold text-2xl text-[#E5A12C] dark:text-[#FBBF24] tabular-nums">
+              {stats?.pendingIssues ?? 0}
+            </p>
+          </div>
+          <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
+            <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
+              {t('admin.kpiInProgress')}
+            </p>
+            <p className="mt-1.5 font-display font-bold text-2xl text-[#173B57] dark:text-[#2DD4BF] tabular-nums">
+              {stats?.inProgressIssues ?? 0}
+            </p>
+          </div>
+          <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
+            <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
               {t('admin.kpiResolved')}
             </p>
             <p className="mt-1.5 font-display font-bold text-2xl text-[#269B65] dark:text-[#34D399] tabular-nums">
@@ -636,26 +645,10 @@ export function AdminDashboardPage() {
           </div>
           <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
             <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
-              {t('admin.kpiSmsSent')}
-            </p>
-            <p className="mt-1.5 font-display font-bold text-2xl text-[#173B57] dark:text-[#2DD4BF] tabular-nums">
-              {stats?.smsSentCount ?? 0}
-            </p>
-          </div>
-          <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
-            <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
-              {t('admin.kpiEmailSent')}
-            </p>
-            <p className="mt-1.5 font-display font-bold text-2xl text-[#173B57] dark:text-[#2DD4BF] tabular-nums">
-              {stats?.emailSentCount ?? 0}
-            </p>
-          </div>
-          <div className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-4 transition-colors">
-            <p className="text-xs font-medium text-[#526170] dark:text-[#94A3B8]">
-              {t('admin.kpiFailedNotifications')}
+              {t('admin.kpiRejected')}
             </p>
             <p className="mt-1.5 font-display font-bold text-2xl text-[#D9534F] dark:text-[#F87171] tabular-nums">
-              {stats?.failedNotificationsCount ?? 0}
+              {stats?.rejectedIssues ?? 0}
             </p>
           </div>
         </div>
@@ -673,8 +666,6 @@ export function AdminDashboardPage() {
             { id: 'analytics', label: t('admin.tabs.mapAnalytics'), icon: MapPin },
             { id: 'verification', label: t('admin.tabs.verification'), icon: ShieldAlert },
             { id: 'complaints', label: t('admin.tabs.complaints'), icon: Search },
-            { id: 'notifications', label: t('admin.tabs.notifications'), icon: BellRing },
-            { id: 'system', label: t('admin.tabs.systemConfig'), icon: Settings },
           ] as const
         ).map((tab) => {
           const active = activeSection === tab.id;
@@ -697,11 +688,6 @@ export function AdminDashboardPage() {
               {tab.id === 'verification' && (stats?.suspiciousComplaintsCount ?? 0) > 0 && (
                 <span className="ml-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#D9534F] text-white tabular-nums">
                   {stats?.suspiciousComplaintsCount}
-                </span>
-              )}
-              {tab.id === 'notifications' && (stats?.failedNotificationsCount ?? 0) > 0 && (
-                <span className="ml-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#D9534F] text-white tabular-nums">
-                  {stats?.failedNotificationsCount}
                 </span>
               )}
             </button>
@@ -856,6 +842,7 @@ export function AdminDashboardPage() {
                 <th className="py-3.5 px-4 whitespace-nowrap">{t('admin.table.priority')}</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">{t('admin.table.submitted')}</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">{t('admin.table.status')}</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">{t('admin.table.notifications')}</th>
                 <th className="py-3.5 px-4 text-right whitespace-nowrap">
                   {t('admin.table.actions')}
                 </th>
@@ -864,13 +851,13 @@ export function AdminDashboardPage() {
             <tbody className="divide-y divide-[#DCE5EC] dark:divide-[#283A4B] text-xs">
               {loadingData && complaints.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-[#526170] dark:text-[#94A3B8]">
+                  <td colSpan={10} className="py-12 text-center text-[#526170] dark:text-[#94A3B8]">
                     {t('admin.table.loading')}
                   </td>
                 </tr>
               ) : complaints.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-[#526170] dark:text-[#94A3B8]">
+                  <td colSpan={10} className="py-12 text-center text-[#526170] dark:text-[#94A3B8]">
                     {t('admin.table.empty')}
                   </td>
                 </tr>
@@ -920,6 +907,34 @@ export function AdminDashboardPage() {
                     <td className="py-3 px-4 whitespace-nowrap">
                       <StatusIndicator status={item.status} />
                     </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex flex-col gap-1 text-[10px] font-semibold tabular-nums">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border w-fit ${
+                            item.notificationStatuses?.emailStatus === 'DELIVERED' ||
+                            item.notificationStatuses?.emailStatus === 'SENT'
+                              ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+                              : item.notificationStatuses?.emailStatus === 'FAILED'
+                                ? 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
+                                : 'border-[#E5A12C]/40 bg-[#E5A12C]/10 text-[#9A6700] dark:text-[#FBBF24]'
+                          }`}
+                        >
+                          E: {item.notificationStatuses?.emailStatus || 'PENDING'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border w-fit ${
+                            item.notificationStatuses?.smsStatus === 'DELIVERED' ||
+                            item.notificationStatuses?.smsStatus === 'SENT'
+                              ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+                              : item.notificationStatuses?.smsStatus === 'FAILED'
+                                ? 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
+                                : 'border-[#E5A12C]/40 bg-[#E5A12C]/10 text-[#9A6700] dark:text-[#FBBF24]'
+                          }`}
+                        >
+                          S: {item.notificationStatuses?.smsStatus || 'PENDING'}
+                        </span>
+                      </div>
+                    </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-2">
                         <button
@@ -948,16 +963,6 @@ export function AdminDashboardPage() {
         </div>
       </section>
       </>
-      )}
-
-      {/* Real-Time SMS & Email Notification Delivery & Admin Audit Logs */}
-      {(activeSection === 'all' || activeSection === 'notifications') && (
-        <AdminNotificationsPanel token={token} />
-      )}
-
-      {/* System Configuration & Gateway Diagnostics */}
-      {(activeSection === 'all' || activeSection === 'system') && (
-        <AdminSystemConfigPanel token={token} />
       )}
 
       {/* Inspect & Update Modal */}
@@ -1029,7 +1034,9 @@ export function AdminDashboardPage() {
                     {t('admin.modal.villageLoc')}
                   </span>{' '}
                   <span className="font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
+                    {inspectTarget.street ? `${inspectTarget.street}, ` : ''}
                     {inspectTarget.villageName}
+                    {inspectTarget.wardNumber ? `, ${inspectTarget.wardNumber}` : ''}
                     {inspectTarget.panchayat ? ` (${inspectTarget.panchayat})` : ''}
                     {inspectTarget.taluk ? `, ${inspectTarget.taluk}` : ''}
                     {inspectTarget.district ? `, ${inspectTarget.district}` : ''}
@@ -1037,6 +1044,60 @@ export function AdminDashboardPage() {
                     {inspectTarget.country ? `, ${inspectTarget.country}` : ''} — {inspectTarget.location}
                   </span>
                 </div>
+                <div>
+                  <span className="text-[#526170] dark:text-[#94A3B8]">
+                    {t('admin.modal.submittedDate')}:
+                  </span>{' '}
+                  <span className="font-semibold text-[#172B3A] dark:text-[#F1F5F9] tabular-nums">
+                    {formatDate(inspectTarget.createdAt, {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+                {inspectTarget.notificationStatuses && (
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#DCE5EC] dark:border-[#283A4B]">
+                    <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[#526170] dark:text-[#94A3B8]">
+                        {t('admin.modal.emailNotification')}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          inspectTarget.notificationStatuses.emailStatus === 'DELIVERED' ||
+                          inspectTarget.notificationStatuses.emailStatus === 'SENT'
+                            ? 'text-[#1D7D50] dark:text-[#34D399]'
+                            : inspectTarget.notificationStatuses.emailStatus === 'FAILED'
+                              ? 'text-[#B93D3A] dark:text-[#FCA5A5]'
+                              : 'text-[#9A6700] dark:text-[#FBBF24]'
+                        }`}
+                      >
+                        {inspectTarget.notificationStatuses.emailStatus} (
+                        {inspectTarget.notificationStatuses.emailProvider})
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[#526170] dark:text-[#94A3B8]">
+                        {t('admin.modal.smsNotification')}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          inspectTarget.notificationStatuses.smsStatus === 'DELIVERED' ||
+                          inspectTarget.notificationStatuses.smsStatus === 'SENT'
+                            ? 'text-[#1D7D50] dark:text-[#34D399]'
+                            : inspectTarget.notificationStatuses.smsStatus === 'FAILED'
+                              ? 'text-[#B93D3A] dark:text-[#FCA5A5]'
+                              : 'text-[#9A6700] dark:text-[#FBBF24]'
+                        }`}
+                      >
+                        {inspectTarget.notificationStatuses.smsStatus} (
+                        {inspectTarget.notificationStatuses.smsProvider})
+                      </span>
+                    </div>
+                  </div>
+                )}
                 {inspectTarget.latitude !== null && inspectTarget.longitude !== null && (
                   <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE5EC] dark:border-[#283A4B]">
                     <div className="space-y-1">
@@ -1075,22 +1136,40 @@ export function AdminDashboardPage() {
                           </div>
                         )}
                     </div>
-                    <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${
-                        inspectTarget.trackingEnabled &&
-                        inspectTarget.liveLatitude !== null &&
-                        inspectTarget.liveLatitude !== undefined &&
-                        inspectTarget.liveLongitude !== null &&
-                        inspectTarget.liveLongitude !== undefined
-                          ? `${inspectTarget.liveLatitude},${inspectTarget.liveLongitude}`
-                          : `${inspectTarget.latitude},${inspectTarget.longitude}`
-                      }`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-[#168C83] dark:text-[#2DD4BF] hover:underline"
-                    >
-                      {t('adminGps.actionDirections')} →
-                    </a>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${
+                          inspectTarget.trackingEnabled &&
+                          inspectTarget.liveLatitude !== null &&
+                          inspectTarget.liveLatitude !== undefined &&
+                          inspectTarget.liveLongitude !== null &&
+                          inspectTarget.liveLongitude !== undefined
+                            ? `${inspectTarget.liveLatitude},${inspectTarget.liveLongitude}`
+                            : `${inspectTarget.latitude},${inspectTarget.longitude}`
+                        }`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-[#173B57] dark:text-[#CBD5E1] hover:underline"
+                      >
+                        {t('admin.modal.viewOnGoogleMaps')} ↗
+                      </a>
+                      <a
+                        href={`https://www.google.com/maps/dir/?api=1&destination=${
+                          inspectTarget.trackingEnabled &&
+                          inspectTarget.liveLatitude !== null &&
+                          inspectTarget.liveLatitude !== undefined &&
+                          inspectTarget.liveLongitude !== null &&
+                          inspectTarget.liveLongitude !== undefined
+                            ? `${inspectTarget.liveLatitude},${inspectTarget.liveLongitude}`
+                            : `${inspectTarget.latitude},${inspectTarget.longitude}`
+                        }`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-[#168C83] dark:text-[#2DD4BF] hover:underline"
+                      >
+                        {t('adminGps.actionDirections')} →
+                      </a>
+                    </div>
                   </div>
                 )}
               </div>

@@ -10,6 +10,7 @@ export type GoogleMapTypeId = 'roadmap' | 'satellite' | 'hybrid';
 export interface ParsedPlaceLocation {
   latitude: number;
   longitude: number;
+  street?: string;
   villageName: string;
   panchayatName: string;
   taluk: string;
@@ -124,6 +125,8 @@ export function parseGooglePlaceToLocationFields(
     return '';
   };
 
+  const streetNumber = pick('street_number');
+  const route = pick('route');
   const locality = pick('locality');
   const subloc3 = pick('sublocality_level_3');
   const subloc2 = pick('sublocality_level_2');
@@ -135,6 +138,7 @@ export function parseGooglePlaceToLocationFields(
   const pincode = pick('postal_code');
   const country = pick('country') || 'India';
 
+  const street = [streetNumber, route].filter(Boolean).join(' ') || subloc3 || '';
   const villageName = admin4 || subloc2 || subloc3 || locality || subloc1 || '';
   const taluk = admin3 || '';
   const district = admin2 || locality || '';
@@ -142,7 +146,7 @@ export function parseGooglePlaceToLocationFields(
   const state = admin1 || '';
   const addressLine =
     place.formattedAddress?.trim() ||
-    [place.displayName, villageName, taluk, district, state, pincode, country]
+    [place.displayName, street, villageName, taluk, district, state, pincode, country]
       .filter(Boolean)
       .join(', ') ||
     `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
@@ -150,6 +154,7 @@ export function parseGooglePlaceToLocationFields(
   return {
     latitude: lat,
     longitude: lng,
+    street,
     villageName,
     panchayatName,
     taluk,
@@ -241,6 +246,7 @@ export function PlaceSearchBox({
     onSelectLocation({
       latitude: item.latitude,
       longitude: item.longitude,
+      street: item.street || '',
       villageName: item.villageName || '',
       panchayatName: item.panchayatName || '',
       taluk: item.taluk || '',

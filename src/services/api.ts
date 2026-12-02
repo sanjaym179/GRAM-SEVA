@@ -1,6 +1,4 @@
 import type {
-  AdminAuditLogItem,
-  AdminSystemConfigResponse,
   AdminUser,
   CitizenProfile,
   ComplaintHistoryItem,
@@ -12,9 +10,7 @@ import type {
   GoogleMapsLinks,
   LocationAnalytics,
   NotificationRecord,
-  ProviderConfigStatus,
   ReverseGeocodeResult,
-  SystemHealthResponse,
   TrackingStatus,
   VerificationSummary,
 } from '../types/complaint';
@@ -131,11 +127,6 @@ export async function logGpsPermissionEvent(
 export async function fetchStats(): Promise<DashboardStats> {
   const res = await fetch('/api/stats');
   return parseJsonResponse<DashboardStats>(res);
-}
-
-export async function fetchNotificationConfigStatus(): Promise<ProviderConfigStatus> {
-  const res = await fetch('/api/notifications/config-status');
-  return parseJsonResponse<ProviderConfigStatus>(res);
 }
 
 export async function requestCitizenOtp(payload: {
@@ -534,44 +525,15 @@ export async function fetchAdminNotifications(
   token: string,
   filters?: {
     channel?: string;
-    type?: string;
-    deliveryStatus?: string;
-    complaintId?: string;
-    dateFrom?: string;
-    dateTo?: string;
   }
 ): Promise<{
   notifications: NotificationRecord[];
   unreadAdminCount: number;
-  configStatus: ProviderConfigStatus;
 }> {
   const params = new URLSearchParams();
   if (filters?.channel && filters.channel !== 'ALL') params.set('channel', filters.channel);
-  if (filters?.type && filters.type !== 'ALL') params.set('type', filters.type);
-  if (filters?.deliveryStatus && filters.deliveryStatus !== 'ALL')
-    params.set('deliveryStatus', filters.deliveryStatus);
-  if (filters?.complaintId) params.set('complaintId', filters.complaintId);
-  if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
-  if (filters?.dateTo) params.set('dateTo', filters.dateTo);
   const query = params.toString();
   const res = await fetch(`/api/admin/notifications${query ? `?${query}` : ''}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonResponse(res);
-}
-
-export async function retryAdminNotification(
-  token: string,
-  notificationId: number
-): Promise<{
-  notificationId: number;
-  deliveryStatus: string;
-  provider: string;
-  providerResponse: string;
-  retryCount: number;
-}> {
-  const res = await fetch(`/api/admin/notifications/${notificationId}/retry`, {
-    method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   });
   return parseJsonResponse(res);
@@ -584,96 +546,6 @@ export async function markAdminNotificationRead(
   const res = await fetch(`/api/admin/notifications/${notificationId}/read`, {
     method: 'PATCH',
     headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonResponse(res);
-}
-
-export async function fetchAdminAuditLogs(
-  token: string
-): Promise<{ logs: AdminAuditLogItem[] }> {
-  const res = await fetch('/api/admin/audit-logs', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonResponse(res);
-}
-
-export async function fetchSystemHealth(): Promise<SystemHealthResponse> {
-  const res = await fetch('/api/health');
-  return parseJsonResponse(res);
-}
-
-export async function fetchAdminSystemConfig(
-  token: string
-): Promise<AdminSystemConfigResponse> {
-  const res = await fetch('/api/admin/system-config', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonResponse(res);
-}
-
-export async function testAdminGeocoding(
-  token: string,
-  payload?: { lat?: number; lon?: number }
-): Promise<{
-  success: boolean;
-  provider: string;
-  detail: string;
-  sample?: ReverseGeocodeResult;
-}> {
-  const res = await fetch('/api/admin/system-config/test-geocoding', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload || {}),
-  });
-  return parseJsonResponse(res);
-}
-
-export async function testAdminSms(
-  token: string,
-  mobileNumber: string
-): Promise<{ success: boolean; status: string; provider: string; detail: string }> {
-  const res = await fetch('/api/admin/system-config/test-sms', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ mobileNumber }),
-  });
-  return parseJsonResponse(res);
-}
-
-export async function testAdminEmail(
-  token: string,
-  email: string
-): Promise<{ success: boolean; status: string; provider: string; detail: string }> {
-  const res = await fetch('/api/admin/system-config/test-email', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ email }),
-  });
-  return parseJsonResponse(res);
-}
-
-export async function uploadAdminApk(
-  token: string,
-  apkFile: File
-): Promise<{
-  message: string;
-  androidApk: AdminSystemConfigResponse['androidApk'];
-}> {
-  const formData = new FormData();
-  formData.append('apk', apkFile);
-  const res = await fetch('/api/admin/app/apk', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: formData,
   });
   return parseJsonResponse(res);
 }
