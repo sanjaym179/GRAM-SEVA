@@ -2,10 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { Compass, Layers, Loader2, Locate, MapPin, Minus, Plus, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { searchGeocode, triggerQuotaExceededBanner } from '../services/api';
+import { GOOGLE_MAPS_API_KEY, searchGeocode, triggerQuotaExceededBanner } from '../services/api';
 import type { ReverseGeocodeResult } from '../types/complaint';
 
 export type GoogleMapTypeId = 'roadmap' | 'satellite' | 'hybrid';
+
+export function useGoogleMapsAvailable(): boolean {
+  const [fallbackToOsm, setFallbackToOsm] = useState(false);
+
+  useEffect(() => {
+    const onQuotaOrAuthFailure = () => setFallbackToOsm(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
+  }, []);
+
+  return Boolean(GOOGLE_MAPS_API_KEY) && !fallbackToOsm;
+}
 
 export interface ParsedPlaceLocation {
   latitude: number;
@@ -172,7 +184,140 @@ interface PlaceSearchBoxProps {
   onSelectLocation: (loc: ParsedPlaceLocation) => void;
 }
 
-export function PlaceSearchBox({
+export function PlaceSearchBox(props: PlaceSearchBoxProps) {
+  const googleMapsAvailable = useGoogleMapsAvailable();
+  if (googleMapsAvailable) {
+    return <GooglePlaceSearchBox {...props} />;
+  }
+  return <OsmPlaceSearchBox {...props} />;
+}
+
+function OsmPlaceSearchBox({
+  language,
+  placeholder,
+  onSelectLocation,
+}: PlaceSearchBoxProps) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [results, setResults] = useState<ReverseGeocodeResult[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setResults([]);
+      return;
+    }
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setResults([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const res = await searchGeocode(trimmed, language);
+        if (!cancelled) {
+          setResults(res.results || []);
+        }
+      } catch {
+        if (!cancelled) setResults([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [language, open, query]);
+
+  const handleSelectItem = (item: ReverseGeocodeResult) => {
+    onSelectLocation({
+      latitude: item.latitude,
+      longitude: item.longitude,
+      street: item.street || '',
+      villageName: item.villageName || '',
+      panchayatName: item.panchayatName || '',
+      taluk: item.taluk || '',
+      district: item.district || '',
+      state: item.state || '',
+      pincode: item.pincode || '',
+      country: item.country || 'India',
+      addressLine: item.addressLine || item.displayName,
+    });
+    setQuery(item.addressLine || item.displayName);
+    setResults([]);
+    setOpen(false);
+  };
+
+  return (
+    <div className="relative">
+      <div className="relative flex items-center">
+        <Search
+          className="w-4 h-4 text-[#526170] dark:text-[#94A3B8] absolute left-3 pointer-events-none"
+          aria-hidden="true"
+        />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          placeholder={placeholder || t('gps.searchPlacePlaceholder')}
+          aria-label={placeholder || t('gps.searchPlacePlaceholder')}
+          className="w-full pl-9 pr-9 py-2 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] text-xs sm:text-sm text-[#172B3A] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] dark:placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#168C83]/30 focus:border-[#168C83]"
+        />
+        {loading ? (
+          <Loader2
+            className="w-4 h-4 text-[#168C83] animate-spin absolute right-3"
+            aria-hidden="true"
+          />
+        ) : query ? (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setResults([]);
+              setOpen(false);
+            }}
+            aria-label={t('gps.clearBtn')}
+            className="absolute right-2.5 p-0.5 text-[#526170] hover:text-[#172B3A] dark:text-[#94A3B8] dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+
+      {open && results.length > 0 && (
+        <ul
+          role="listbox"
+          className="absolute left-0 right-0 mt-1 z-[450] max-h-56 overflow-y-auto rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] shadow-lg divide-y divide-[#DCE5EC]/60 dark:divide-[#283A4B]/60"
+        >
+          {results.map((item, idx) => (
+            <li key={`${item.latitude}-${item.longitude}-${idx}`}>
+              <button
+                type="button"
+                onClick={() => handleSelectItem(item)}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-[#F4F7FA] dark:hover:bg-[#1D2D3D] flex items-start gap-2 text-[#172B3A] dark:text-[#F1F5F9] cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[#168C83] dark:text-[#2DD4BF] shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="truncate">{item.displayName}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function GooglePlaceSearchBox({
   language,
   placeholder,
   onSelectLocation,
@@ -308,7 +453,7 @@ export function PlaceSearchBox({
       {open && hasList && (
         <ul
           role="listbox"
-          className="absolute left-0 right-0 mt-1 z-30 max-h-56 overflow-y-auto rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] shadow-lg divide-y divide-[#DCE5EC]/60 dark:divide-[#283A4B]/60"
+          className="absolute left-0 right-0 mt-1 z-[450] max-h-56 overflow-y-auto rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] shadow-lg divide-y divide-[#DCE5EC]/60 dark:divide-[#283A4B]/60"
         >
           {placesReady
             ? suggestions.map((suggestion, idx) => (

@@ -111,6 +111,9 @@ export interface ComplaintNotificationStatuses {
   smsStatus: string;
   smsProvider: string;
   smsDeliveredAt: string | null;
+  whatsappStatus?: string;
+  whatsappProvider?: string;
+  whatsappDeliveredAt?: string | null;
 }
 
 export interface ComplaintSummary {
@@ -249,7 +252,7 @@ export interface NotificationRecord {
   complaintId?: string | null;
   recipientRole?: string;
   notificationType: string;
-  channel: 'IN_APP' | 'SMS' | 'EMAIL' | string;
+  channel: 'IN_APP' | 'SMS' | 'EMAIL' | 'WHATSAPP' | string;
   recipient?: string;
   subject?: string | null;
   message: string;
@@ -261,3 +264,40 @@ export interface NotificationRecord {
   deliveredAt?: string | null;
   readStatus: boolean;
 }
+
+export type OtpProviderHealthState = 'CONFIGURED' | 'NOT_CONFIGURED' | 'CONNECTION_FAILED';
+
+export interface ChannelHealthSummary {
+  status: OtpProviderHealthState;
+  provider: string;
+  detail: string;
+  missingEnvVars: string[];
+  checkedAt: string;
+  meta?: Record<string, string | number | boolean | null>;
+}
+
+export interface ProviderFieldMeta {
+  key: string;
+  isSecret: boolean;
+  configured: boolean;
+  source: 'env' | 'db' | 'none';
+  maskedHint: string;
+  updatedAt: string | null;
+}
+
+export interface AdminOtpConfigResponse {
+  email: {
+    health: ChannelHealthSummary;
+    fields: ProviderFieldMeta[];
+  };
+  whatsapp: {
+    health: ChannelHealthSummary;
+    fields: ProviderFieldMeta[];
+  };
+  sms: {
+    configured: boolean;
+    provider: string;
+  };
+  webhookPath: string;
+}
+

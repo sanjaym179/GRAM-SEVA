@@ -177,6 +177,9 @@ export function normalizeMobileNumber(raw: string): string {
   if (digits.length > 10 && digits.startsWith('91')) {
     return digits.slice(-10);
   }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
   return digits;
 }
 
@@ -190,8 +193,84 @@ export function maskMobileNumber(raw: string | null | undefined): string {
   return `${digits.slice(0, 2)}${'X'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
 }
 
+export function isValidIndianMobile(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  const digits = clean.replace(/\D/g, '');
+  if (
+    !(
+      digits.length === 10 ||
+      (digits.length === 11 && digits.startsWith('0')) ||
+      (digits.length === 12 && digits.startsWith('91'))
+    )
+  ) {
+    return false;
+  }
+  const norm = normalizeMobileNumber(clean);
+  return /^[6-9]\d{9}$/.test(norm);
+}
+
+export interface VerificationSessionTokenPayload {
+  sessionId: string;
+  role: 'VERIFICATION_SESSION';
+  exp: number;
+}
+
+const VERIFICATION_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
+export function signVerificationSessionToken(sessionId: string): string {
+  const fullPayload: VerificationSessionTokenPayload = {
+    sessionId,
+    role: 'VERIFICATION_SESSION',
+    exp: Date.now() + VERIFICATION_SESSION_TTL_MS,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`verify-session:${encodedPayload}`)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifyVerificationSessionToken(token: string): VerificationSessionTokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [encodedPayload, signature] = parts;
+  if (!encodedPayload || !signature) {
+    return null;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`verify-session:${encodedPayload}`)
+    .digest('base64url');
+
+  if (!safeCompareStrings(signature, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encodedPayload, 'base64url').toString('utf8')
+    ) as VerificationSessionTokenPayload;
+    if (
+      !parsed ||
+      parsed.role !== 'VERIFICATION_SESSION' ||
+      typeof parsed.sessionId !== 'string' ||
+      !parsed.sessionId ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function generateOtpCode(): string {
-  return String(crypto.randomInt(100000, 999999));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 export function hashOtp(mobile: string, otp: string): string {
@@ -203,6 +282,31 @@ export function hashOtp(mobile: string, otp: string): string {
 
 export function verifyOtpHash(mobile: string, otp: string, storedHash: string): boolean {
   const candidate = hashOtp(mobile, otp);
+  return safeCompareStrings(candidate, storedHash);
+}
+
+export function hashChannelOtp(
+  channel: 'EMAIL' | 'WHATSAPP' | 'SMS',
+  sessionId: string,
+  identifier: string,
+  otp: string
+): string {
+  const normalizedId =
+    channel === 'EMAIL' ? identifier.trim().toLowerCase() : normalizeMobileNumber(identifier);
+  return crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`channel-otp:${channel}:${sessionId}:${normalizedId}:${otp.trim()}`)
+    .digest('hex');
+}
+
+export function verifyChannelOtpHash(
+  channel: 'EMAIL' | 'WHATSAPP' | 'SMS',
+  sessionId: string,
+  identifier: string,
+  otp: string,
+  storedHash: string
+): boolean {
+  const candidate = hashChannelOtp(channel, sessionId, identifier, otp);
   return safeCompareStrings(candidate, storedHash);
 }
 

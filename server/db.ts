@@ -24,6 +24,9 @@ db.exec(`
     role TEXT NOT NULL DEFAULT 'CITIZEN',
     mobile_verified INTEGER NOT NULL DEFAULT 0,
     email_verified INTEGER NOT NULL DEFAULT 0,
+    email_verified_at TEXT,
+    whatsapp_verified INTEGER NOT NULL DEFAULT 0,
+    mobile_verified_at TEXT,
     suspicious_flag INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
@@ -66,6 +69,11 @@ db.exec(`
     assigned_department TEXT,
     assigned_officer TEXT,
     status TEXT NOT NULL,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    email_verified_at TEXT,
+    whatsapp_verified INTEGER NOT NULL DEFAULT 0,
+    mobile_verified_at TEXT,
+    submitted_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(user_id)
@@ -86,6 +94,8 @@ db.exec(`
     otp_id INTEGER PRIMARY KEY AUTOINCREMENT,
     mobile_number TEXT NOT NULL,
     email TEXT,
+    channel TEXT NOT NULL DEFAULT 'SMS',
+    session_id TEXT,
     otp_hash TEXT NOT NULL,
     purpose TEXT NOT NULL DEFAULT 'VERIFY_CITIZEN',
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -93,7 +103,26 @@ db.exec(`
     provider TEXT NOT NULL DEFAULT 'NONE',
     expires_at TEXT NOT NULL,
     verified_at TEXT,
+    consumed_at TEXT,
+    invalidated_at TEXT,
     created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS complaint_auth_sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id INTEGER,
+    complaint_id TEXT,
+    email TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    email_verified_at TEXT,
+    mobile_number TEXT,
+    whatsapp_verified INTEGER NOT NULL DEFAULT 0,
+    mobile_verified_at TEXT,
+    submitted_at TEXT,
+    consumed_at TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS complaint_verifications (
@@ -217,6 +246,21 @@ db.exec(`
     context TEXT NOT NULL DEFAULT 'COMPLAINT_FORM',
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS server_instance_meta (
+    meta_key TEXT PRIMARY KEY,
+    meta_value TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS server_provider_settings (
+    setting_key TEXT PRIMARY KEY,
+    encrypted_value TEXT NOT NULL,
+    is_secret INTEGER NOT NULL DEFAULT 1,
+    masked_hint TEXT NOT NULL,
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+  );
 `);
 
 function ensureColumnMigrations(): void {
@@ -229,6 +273,9 @@ function ensureColumnMigrations(): void {
     ['citizen_code', 'ALTER TABLE users ADD COLUMN citizen_code TEXT'],
     ['mobile_verified', 'ALTER TABLE users ADD COLUMN mobile_verified INTEGER NOT NULL DEFAULT 0'],
     ['email_verified', 'ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0'],
+    ['email_verified_at', 'ALTER TABLE users ADD COLUMN email_verified_at TEXT'],
+    ['whatsapp_verified', 'ALTER TABLE users ADD COLUMN whatsapp_verified INTEGER NOT NULL DEFAULT 0'],
+    ['mobile_verified_at', 'ALTER TABLE users ADD COLUMN mobile_verified_at TEXT'],
     ['suspicious_flag', 'ALTER TABLE users ADD COLUMN suspicious_flag INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [colName, ddl] of userMigrations) {
@@ -269,10 +316,32 @@ function ensureColumnMigrations(): void {
     ['live_longitude', 'ALTER TABLE complaints ADD COLUMN live_longitude REAL'],
     ['live_accuracy', 'ALTER TABLE complaints ADD COLUMN live_accuracy REAL'],
     ['last_location_updated_at', 'ALTER TABLE complaints ADD COLUMN last_location_updated_at TEXT'],
+    ['email_verified', 'ALTER TABLE complaints ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0'],
+    ['email_verified_at', 'ALTER TABLE complaints ADD COLUMN email_verified_at TEXT'],
+    ['whatsapp_verified', 'ALTER TABLE complaints ADD COLUMN whatsapp_verified INTEGER NOT NULL DEFAULT 0'],
+    ['mobile_verified_at', 'ALTER TABLE complaints ADD COLUMN mobile_verified_at TEXT'],
+    ['submitted_at', 'ALTER TABLE complaints ADD COLUMN submitted_at TEXT'],
   ];
 
   for (const [colName, ddl] of complaintMigrations) {
     if (!complaintCols.has(colName)) {
+      db.exec(ddl);
+    }
+  }
+
+  const otpCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(citizen_otps)').all() as Array<{ name: string }>
+    ).map((col) => col.name)
+  );
+  const otpMigrations: Array<[string, string]> = [
+    ['channel', "ALTER TABLE citizen_otps ADD COLUMN channel TEXT NOT NULL DEFAULT 'SMS'"],
+    ['session_id', 'ALTER TABLE citizen_otps ADD COLUMN session_id TEXT'],
+    ['consumed_at', 'ALTER TABLE citizen_otps ADD COLUMN consumed_at TEXT'],
+    ['invalidated_at', 'ALTER TABLE citizen_otps ADD COLUMN invalidated_at TEXT'],
+  ];
+  for (const [colName, ddl] of otpMigrations) {
+    if (!otpCols.has(colName)) {
       db.exec(ddl);
     }
   }
@@ -309,6 +378,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_citizen_locations_status ON citizen_locations(complaint_id, tracking_status);
   CREATE INDEX IF NOT EXISTS idx_location_history_complaint ON location_history_logs(complaint_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_gps_perm_status ON gps_permission_events(status, created_at);
+  CREATE INDEX IF NOT EXISTS idx_citizen_otps_lookup ON citizen_otps(channel, session_id, email, mobile_number, created_at);
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON complaint_auth_sessions(expires_at, consumed_at);
 `);
 
 function backfillCitizenCodes(): void {

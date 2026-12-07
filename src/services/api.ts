@@ -1,4 +1,5 @@
 import type {
+  AdminOtpConfigResponse,
   AdminUser,
   CitizenProfile,
   ComplaintHistoryItem,
@@ -168,6 +169,114 @@ export async function verifyCitizenOtp(payload: {
   return parseJsonResponse(res);
 }
 
+export interface DualOtpSendResponse {
+  otpId: number;
+  otpSent: boolean;
+  deliveryStatus: string;
+  provider: string;
+  emailConfigured?: boolean;
+  whatsappConfigured?: boolean;
+  verificationToken: string;
+  expiresAt: string;
+  cooldownSeconds: number;
+  message: string;
+  missingEnvVars?: string[];
+  requiredEnvVars?: string[];
+}
+
+export interface DualOtpVerifyResponse {
+  verified: boolean;
+  email?: string;
+  emailVerifiedAt?: string;
+  mobileNumber?: string;
+  mobileNumberMasked?: string;
+  mobileVerifiedAt?: string;
+  verificationToken: string;
+  token?: string;
+  citizen?: CitizenProfile;
+  message: string;
+  session: {
+    emailVerified: boolean;
+    whatsappVerified: boolean;
+    emailVerifiedAt: string | null;
+    mobileVerifiedAt: string | null;
+  };
+}
+
+export async function sendEmailOtp(payload: {
+  email: string;
+  verificationToken?: string | null;
+}): Promise<DualOtpSendResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (payload.verificationToken) {
+    headers['x-verification-token'] = payload.verificationToken;
+  }
+  const res = await fetch('/api/auth/email/send-otp', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      email: payload.email,
+      verificationToken: payload.verificationToken || undefined,
+    }),
+  });
+  return parseJsonResponse<DualOtpSendResponse>(res);
+}
+
+export async function verifyEmailOtp(payload: {
+  email: string;
+  otp: string;
+  verificationToken: string;
+}): Promise<DualOtpVerifyResponse> {
+  const res = await fetch('/api/auth/email/verify-otp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-verification-token': payload.verificationToken,
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<DualOtpVerifyResponse>(res);
+}
+
+export async function sendWhatsAppOtp(payload: {
+  mobileNumber: string;
+  email?: string;
+  verificationToken?: string | null;
+}): Promise<DualOtpSendResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (payload.verificationToken) {
+    headers['x-verification-token'] = payload.verificationToken;
+  }
+  const res = await fetch('/api/auth/whatsapp/send-otp', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      mobileNumber: payload.mobileNumber,
+      email: payload.email,
+      verificationToken: payload.verificationToken || undefined,
+    }),
+  });
+  return parseJsonResponse<DualOtpSendResponse>(res);
+}
+
+export async function verifyWhatsAppOtp(payload: {
+  mobileNumber: string;
+  otp: string;
+  fullName?: string;
+  email?: string;
+  verificationToken: string;
+}): Promise<DualOtpVerifyResponse> {
+  const res = await fetch('/api/auth/whatsapp/verify-otp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-verification-token': payload.verificationToken,
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<DualOtpVerifyResponse>(res);
+}
+
 export async function fetchCitizenNotifications(options: {
   citizenToken?: string | null;
   complaintId?: string;
@@ -290,13 +399,17 @@ export async function updateCitizenLiveLocation(
 
 export async function submitComplaint(
   formData: FormData,
-  citizenToken?: string | null
+  citizenToken?: string | null,
+  verificationToken?: string | null
 ): Promise<{
   message: string;
   complaintId: string;
   citizenCode: string;
   status: ComplaintStatus;
   createdAt: string;
+  submittedAt?: string;
+  emailVerified?: boolean;
+  whatsappVerified?: boolean;
   imagePath: string | null;
   locationData?: ComplaintLocationData;
   googleMapsLinks?: GoogleMapsLinks;
@@ -305,6 +418,12 @@ export async function submitComplaint(
   const headers: Record<string, string> = {};
   if (citizenToken) {
     headers.Authorization = `Bearer ${citizenToken}`;
+  }
+  if (verificationToken) {
+    headers['x-verification-token'] = verificationToken;
+    if (!formData.has('verificationToken')) {
+      formData.append('verificationToken', verificationToken);
+    }
   }
   const res = await fetch('/api/complaints', {
     method: 'POST',
@@ -549,3 +668,99 @@ export async function markAdminNotificationRead(
   });
   return parseJsonResponse(res);
 }
+
+export async function fetchAdminOtpConfig(
+  token: string,
+  verifyLive = false
+): Promise<AdminOtpConfigResponse> {
+  const res = await fetch(`/api/admin/otp-config${verifyLive ? '?verify=1' : ''}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseJsonResponse(res);
+}
+
+export async function saveAdminOtpConfig(
+  token: string,
+  updates: Record<string, string | null>
+): Promise<{
+  message: string;
+  updatedKeys: string[];
+  clearedKeys: string[];
+  config: AdminOtpConfigResponse;
+}> {
+  const res = await fetch('/api/admin/otp-config', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(updates),
+  });
+  return parseJsonResponse(res);
+}
+
+export async function verifyAdminOtpConfig(token: string): Promise<AdminOtpConfigResponse> {
+  const res = await fetch('/api/admin/otp-config/verify', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseJsonResponse(res);
+}
+
+export async function sendAdminTestEmail(
+  token: string,
+  email: string
+): Promise<{
+  success: boolean;
+  deliveryStatus: string;
+  provider: string;
+  detail: string;
+  message: string;
+}> {
+  const res = await fetch('/api/admin/otp-config/test-email', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ email }),
+  });
+  return parseJsonResponse(res);
+}
+
+export async function sendAdminTestWhatsApp(
+  token: string,
+  mobileNumber: string
+): Promise<{
+  success: boolean;
+  deliveryStatus: string;
+  provider: string;
+  detail: string;
+  message: string;
+}> {
+  const res = await fetch('/api/admin/otp-config/test-whatsapp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ mobileNumber }),
+  });
+  return parseJsonResponse(res);
+}
+
+export async function fetchAdminNotificationLogs(
+  token: string,
+  filters?: { channel?: string; status?: string; search?: string }
+): Promise<{ logs: NotificationRecord[] }> {
+  const params = new URLSearchParams();
+  if (filters?.channel && filters.channel !== 'ALL') params.set('channel', filters.channel);
+  if (filters?.status && filters.status !== 'ALL') params.set('status', filters.status);
+  if (filters?.search?.trim()) params.set('search', filters.search.trim());
+  const query = params.toString();
+  const res = await fetch(`/api/admin/notification-logs${query ? `?${query}` : ''}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseJsonResponse(res);
+}
+

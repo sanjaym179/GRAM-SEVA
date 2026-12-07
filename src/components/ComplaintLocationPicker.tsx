@@ -27,7 +27,6 @@ import {
   buildCoordinatesText,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsViewUrl,
-  GOOGLE_MAPS_API_KEY,
   logGpsPermissionEvent,
   reverseGeocode,
 } from '../services/api';
@@ -40,7 +39,9 @@ import {
   type GoogleMapTypeId,
   type ParsedPlaceLocation,
   PlaceSearchBox,
+  useGoogleMapsAvailable,
 } from './GoogleMapsControls';
+import { LeafletLocationPickerMap } from './LeafletOsmMaps';
 
 export interface GpsLocationState {
   latitude: number | null;
@@ -123,8 +124,9 @@ export function ComplaintLocationPicker({
     value.trackingEnabled ? 'ACTIVE' : 'STOPPED'
   );
   const [consentChecked, setConsentChecked] = useState(Boolean(value.consentGranted ?? true));
+  const googleMapsAvailable = useGoogleMapsAvailable();
   const [trackingBanner, setTrackingBanner] = useState<'active' | 'paused' | 'stopped' | null>(null);
-  const [showMap, setShowMap] = useState(value.latitude !== null && value.longitude !== null);
+  const [showMap, setShowMap] = useState(true);
   const [mapType, setMapType] = useState<GoogleMapTypeId>('roadmap');
   const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number } | null>(null);
   const [verifyingLocation, setVerifyingLocation] = useState(false);
@@ -972,16 +974,26 @@ export function ComplaintLocationPicker({
         </div>
       )}
 
-      {/* Interactive Google Map with User Blue Marker & Draggable Red Complaint Pin */}
+      {/* Interactive Map (Google Maps or OpenStreetMap Leaflet fallback) with Blue User Marker & Draggable Red Complaint Pin */}
       {showMap && (
         <div className="space-y-2.5">
-          {!GOOGLE_MAPS_API_KEY ? (
-            <div className="w-full h-56 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] flex flex-col items-center justify-center p-6 text-center text-xs text-[#526170] dark:text-[#94A3B8]">
-              <MapPin className="w-7 h-7 text-[#168C83] mb-2" aria-hidden="true" />
-              <p className="font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
-                {t('gps.mapKeyMissing')}
-              </p>
-            </div>
+          {!googleMapsAvailable ? (
+            <LeafletLocationPickerMap
+              devicePosition={devicePosition}
+              complaintPinPosition={complaintPinPosition}
+              accuracyMeters={value.accuracy}
+              cameraFocus={cameraFocus}
+              mapType={mapType}
+              onMapTypeChange={setMapType}
+              onSelectCoordinates={(lat, lng) => {
+                void applyCoordinates(lat, lng, null, 'MANUAL', {
+                  isDeviceFix: false,
+                  timestampMs: Date.now(),
+                  isUpdate: true,
+                });
+              }}
+              onLocateClick={handleRecenterToDevice}
+            />
           ) : (
             <div className="relative w-full h-64 sm:h-72 rounded-lg overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330]">
               <GoogleMap

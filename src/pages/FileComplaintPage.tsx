@@ -8,8 +8,9 @@ import {
   ExternalLink,
   ImagePlus,
   Loader2,
+  Mail,
+  MessageCircle,
   Navigation,
-  PhoneCall,
   Search,
   Share2,
   ShieldAlert,
@@ -28,9 +29,11 @@ import {
   buildCoordinatesText,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsViewUrl,
-  requestCitizenOtp,
+  sendEmailOtp,
+  sendWhatsAppOtp,
   submitComplaint,
-  verifyCitizenOtp,
+  verifyEmailOtp,
+  verifyWhatsAppOtp,
 } from '../services/api';
 import {
   COMPLAINT_CATEGORIES,
@@ -108,12 +111,41 @@ export function FileComplaintPage() {
     lastUpdatedAt: null,
   });
 
-  // Citizen OTP state
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpRequested, setOtpRequested] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
-  const [otpNotice, setOtpNotice] = useState<{
+  const normalizeTenDigitMobile = (raw: string): string => {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length > 10 && digits.startsWith('91')) {
+      return digits.slice(-10);
+    }
+    if (digits.length === 11 && digits.startsWith('0')) {
+      return digits.slice(1);
+    }
+    return digits;
+  };
+
+  // Dual Email + WhatsApp OTP Verification state (in-memory only)
+  const [verificationToken, setVerificationToken] = useState<string | null>(null);
+
+  const [emailOtpSending, setEmailOtpSending] = useState(false);
+  const [emailOtpVerifying, setEmailOtpVerifying] = useState(false);
+  const [emailOtpRequested, setEmailOtpRequested] = useState(false);
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [verifiedEmail, setVerifiedEmail] = useState('');
+  const [emailCooldownSeconds, setEmailCooldownSeconds] = useState(0);
+  const [emailNotice, setEmailNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+    requiredEnvVars?: string[];
+  } | null>(null);
+
+  const [waOtpSending, setWaOtpSending] = useState(false);
+  const [waOtpVerifying, setWaOtpVerifying] = useState(false);
+  const [waOtpRequested, setWaOtpRequested] = useState(false);
+  const [waOtpCode, setWaOtpCode] = useState('');
+  const [whatsappVerified, setWhatsappVerified] = useState(false);
+  const [verifiedMobile, setVerifiedMobile] = useState('');
+  const [waCooldownSeconds, setWaCooldownSeconds] = useState(0);
+  const [waNotice, setWaNotice] = useState<{
     type: 'success' | 'warning' | 'error';
     text: string;
     requiredEnvVars?: string[];
@@ -132,6 +164,8 @@ export function FileComplaintPage() {
     createdAt: string;
     location: string;
     villageName: string;
+    emailVerified?: boolean;
+    whatsappVerified?: boolean;
     latitude?: number | null;
     longitude?: number | null;
     googleMapsLinks?: GoogleMapsLinks;
@@ -160,8 +194,44 @@ export function FileComplaintPage() {
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    if (emailCooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setEmailCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [emailCooldownSeconds]);
+
+  useEffect(() => {
+    if (waCooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setWaCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [waCooldownSeconds]);
+
   const handleFieldChange = (field: keyof FormState, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
+    if (field === 'email') {
+      const normalized = value.trim().toLowerCase();
+      if (emailVerified && normalized !== verifiedEmail) {
+        setEmailVerified(false);
+        setVerifiedEmail('');
+        setEmailOtpRequested(false);
+        setEmailOtpCode('');
+        setEmailNotice(null);
+      }
+    }
+    if (field === 'mobileNumber') {
+      const normalized = normalizeTenDigitMobile(value);
+      if (whatsappVerified && normalized !== verifiedMobile) {
+        setWhatsappVerified(false);
+        setVerifiedMobile('');
+        setWaOtpRequested(false);
+        setWaOtpCode('');
+        setWaNotice(null);
+      }
+    }
     if (fieldErrorKeys[field]) {
       setFieldErrorKeys((prev) => {
         const next = { ...prev };
@@ -171,68 +241,177 @@ export function FileComplaintPage() {
     }
   };
 
-  const handleSendOtp = async () => {
-    setOtpNotice(null);
-    if (!/^[0-9+\-\s()]{8,16}$/.test(form.mobileNumber.trim())) {
-      setOtpNotice({ type: 'error', text: t('fileComplaint.errors.mobileInvalid') });
+  const handleSendEmailOtp = async () => {
+    setEmailNotice(null);
+    const cleanEmail = form.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setEmailNotice({ type: 'error', text: t('fileComplaint.errors.emailInvalid') });
       return;
     }
-    setOtpSending(true);
+    setEmailOtpSending(true);
     try {
-      const res = await requestCitizenOtp({
-        mobileNumber: form.mobileNumber.trim(),
-        email: form.email.trim() || undefined,
-        fullName: form.fullName.trim() || undefined,
+      const res = await sendEmailOtp({
+        email: cleanEmail,
+        verificationToken,
       });
-      if (!res.smsConfigured || res.deliveryStatus === 'PENDING_CONFIG') {
-        setOtpRequested(false);
-        setOtpNotice({
+      if (res.verificationToken) {
+        setVerificationToken(res.verificationToken);
+      }
+      if (!res.emailConfigured || res.deliveryStatus === 'PENDING_CONFIG') {
+        setEmailOtpRequested(false);
+        setEmailNotice({
           type: 'warning',
           text: res.message,
-          requiredEnvVars: res.requiredEnvVars,
+          requiredEnvVars:
+            res.missingEnvVars && res.missingEnvVars.length > 0
+              ? res.missingEnvVars
+              : res.requiredEnvVars,
         });
       } else {
-        setOtpRequested(true);
-        setOtpNotice({ type: 'success', text: res.message });
+        setEmailOtpRequested(true);
+        setEmailOtpCode('');
+        setEmailVerified(false);
+        setVerifiedEmail('');
+        setEmailCooldownSeconds(res.cooldownSeconds || 60);
+        setEmailNotice({ type: 'success', text: res.message });
       }
     } catch (err) {
-      setOtpNotice({
+      setEmailNotice({
         type: 'error',
-        text: (err as Error).message || 'Could not send verification OTP.',
+        text: (err as Error).message || 'Could not send Email OTP.',
       });
     } finally {
-      setOtpSending(false);
+      setEmailOtpSending(false);
     }
   };
 
-  const handleVerifyOtp = async () => {
-    setOtpNotice(null);
-    if (!/^\d{6}$/.test(otpCode.trim())) {
-      setOtpNotice({ type: 'error', text: t('verification.enterSixDigitOtp') });
+  const handleVerifyEmailOtp = async () => {
+    setEmailNotice(null);
+    const cleanEmail = form.email.trim().toLowerCase();
+    if (!/^\d{6}$/.test(emailOtpCode.trim())) {
+      setEmailNotice({ type: 'error', text: t('verification.enterSixDigitEmailOtp') });
       return;
     }
-    setOtpVerifying(true);
+    if (!verificationToken) {
+      setEmailNotice({ type: 'error', text: 'Please click Verify Email to request an OTP first.' });
+      return;
+    }
+    setEmailOtpVerifying(true);
     try {
-      const res = await verifyCitizenOtp({
-        mobileNumber: form.mobileNumber.trim(),
-        otp: otpCode.trim(),
-        fullName: form.fullName.trim() || undefined,
-        email: form.email.trim() || undefined,
+      const res = await verifyEmailOtp({
+        email: cleanEmail,
+        otp: emailOtpCode.trim(),
+        verificationToken,
       });
-      setCitizenSession(res.token, res.citizen);
-      setOtpRequested(false);
-      setOtpCode('');
-      setOtpNotice({
-        type: 'success',
-        text: `${res.message} Citizen ID: ${res.citizen.citizenCode}`,
-      });
+      if (res.verificationToken) {
+        setVerificationToken(res.verificationToken);
+      }
+      setEmailVerified(true);
+      setVerifiedEmail(cleanEmail);
+      setEmailOtpRequested(false);
+      setEmailOtpCode('');
+      setEmailCooldownSeconds(0);
+      setEmailNotice({ type: 'success', text: res.message });
     } catch (err) {
-      setOtpNotice({
+      setEmailNotice({
         type: 'error',
-        text: (err as Error).message || 'OTP verification failed.',
+        text: (err as Error).message || 'Email OTP verification failed.',
       });
     } finally {
-      setOtpVerifying(false);
+      setEmailOtpVerifying(false);
+    }
+  };
+
+  const handleSendWhatsAppOtp = async () => {
+    setWaNotice(null);
+    const normMobile = normalizeTenDigitMobile(form.mobileNumber);
+    if (!/^[6-9]\d{9}$/.test(normMobile)) {
+      setWaNotice({ type: 'error', text: t('verification.mobileTenDigitError') });
+      return;
+    }
+    setWaOtpSending(true);
+    try {
+      const res = await sendWhatsAppOtp({
+        mobileNumber: normMobile,
+        email: form.email.trim().toLowerCase() || undefined,
+        verificationToken,
+      });
+      if (res.verificationToken) {
+        setVerificationToken(res.verificationToken);
+      }
+      if (!res.whatsappConfigured || res.deliveryStatus === 'PENDING_CONFIG') {
+        setWaOtpRequested(false);
+        setWaNotice({
+          type: 'warning',
+          text: res.message,
+          requiredEnvVars:
+            res.missingEnvVars && res.missingEnvVars.length > 0
+              ? res.missingEnvVars
+              : res.requiredEnvVars,
+        });
+      } else {
+        setWaOtpRequested(true);
+        setWaOtpCode('');
+        setWhatsappVerified(false);
+        setVerifiedMobile('');
+        setWaCooldownSeconds(res.cooldownSeconds || 60);
+        setWaNotice({ type: 'success', text: res.message });
+      }
+    } catch (err) {
+      setWaNotice({
+        type: 'error',
+        text: (err as Error).message || 'Could not send WhatsApp OTP.',
+      });
+    } finally {
+      setWaOtpSending(false);
+    }
+  };
+
+  const handleVerifyWhatsAppOtp = async () => {
+    setWaNotice(null);
+    const normMobile = normalizeTenDigitMobile(form.mobileNumber);
+    if (!/^\d{6}$/.test(waOtpCode.trim())) {
+      setWaNotice({ type: 'error', text: t('verification.enterSixDigitWhatsappOtp') });
+      return;
+    }
+    if (!verificationToken) {
+      setWaNotice({
+        type: 'error',
+        text: 'Please click Verify via WhatsApp to request an OTP first.',
+      });
+      return;
+    }
+    setWaOtpVerifying(true);
+    try {
+      const res = await verifyWhatsAppOtp({
+        mobileNumber: normMobile,
+        otp: waOtpCode.trim(),
+        fullName: form.fullName.trim() || undefined,
+        email: form.email.trim().toLowerCase() || undefined,
+        verificationToken,
+      });
+      if (res.verificationToken) {
+        setVerificationToken(res.verificationToken);
+      }
+      if (res.token && res.citizen) {
+        setCitizenSession(res.token, res.citizen);
+      }
+      setWhatsappVerified(true);
+      setVerifiedMobile(normMobile);
+      setWaOtpRequested(false);
+      setWaOtpCode('');
+      setWaCooldownSeconds(0);
+      setWaNotice({
+        type: 'success',
+        text: res.citizen ? `${res.message} · Citizen ID: ${res.citizen.citizenCode}` : res.message,
+      });
+    } catch (err) {
+      setWaNotice({
+        type: 'error',
+        text: (err as Error).message || 'WhatsApp OTP verification failed.',
+      });
+    } finally {
+      setWaOtpVerifying(false);
     }
   };
 
@@ -293,7 +472,8 @@ export function FileComplaintPage() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       errors.email = 'fileComplaint.errors.emailInvalid';
     }
-    if (!/^[0-9+\-\s()]{8,16}$/.test(form.mobileNumber.trim())) {
+    const normMobile = normalizeTenDigitMobile(form.mobileNumber);
+    if (!/^[6-9]\d{9}$/.test(normMobile)) {
       errors.mobileNumber = 'fileComplaint.errors.mobileInvalid';
     }
     if (form.villageName.trim().length < 2) {
@@ -303,6 +483,11 @@ export function FileComplaintPage() {
     setFieldErrorKeys(errors);
     return Object.keys(errors).length === 0;
   };
+
+  const isEmailReady = emailVerified && form.email.trim().toLowerCase() === verifiedEmail;
+  const isWhatsappReady =
+    whatsappVerified && normalizeTenDigitMobile(form.mobileNumber) === verifiedMobile;
+  const canSubmitVerified = isEmailReady && isWhatsappReady && Boolean(verificationToken);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -323,8 +508,8 @@ export function FileComplaintPage() {
       formData.append('location', form.location.trim());
       if (form.wardNumber.trim()) formData.append('wardNumber', form.wardNumber.trim());
       formData.append('fullName', form.fullName.trim());
-      formData.append('email', form.email.trim());
-      formData.append('mobileNumber', form.mobileNumber.trim());
+      formData.append('email', form.email.trim().toLowerCase());
+      formData.append('mobileNumber', normalizeTenDigitMobile(form.mobileNumber));
       formData.append('villageName', form.villageName.trim());
       if (gpsLocation.street) formData.append('street', gpsLocation.street);
       if (gpsLocation.panchayat) formData.append('panchayat', gpsLocation.panchayat);
@@ -359,7 +544,7 @@ export function FileComplaintPage() {
         formData.append('image', selectedFile);
       }
 
-      const result = await submitComplaint(formData, citizenToken);
+      const result = await submitComplaint(formData, citizenToken, verificationToken);
       setTrackedComplaintId(result.complaintId);
       setSubmittedResult({
         complaintId: result.complaintId,
@@ -367,11 +552,18 @@ export function FileComplaintPage() {
         createdAt: result.createdAt,
         location: form.location.trim(),
         villageName: form.villageName.trim(),
+        emailVerified: result.emailVerified,
+        whatsappVerified: result.whatsappVerified,
         latitude: result.locationData?.latitude ?? null,
         longitude: result.locationData?.longitude ?? null,
         googleMapsLinks: result.googleMapsLinks,
         verification: result.verification,
       });
+      setVerificationToken(null);
+      setEmailVerified(false);
+      setVerifiedEmail('');
+      setWhatsappVerified(false);
+      setVerifiedMobile('');
       handleRemoveImage();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -489,6 +681,19 @@ export function FileComplaintPage() {
     });
     setFieldErrorKeys({});
     setSubmitErrorMsg(null);
+    setVerificationToken(null);
+    setEmailVerified(false);
+    setVerifiedEmail('');
+    setEmailOtpRequested(false);
+    setEmailOtpCode('');
+    setEmailCooldownSeconds(0);
+    setEmailNotice(null);
+    setWhatsappVerified(false);
+    setVerifiedMobile('');
+    setWaOtpRequested(false);
+    setWaOtpCode('');
+    setWaCooldownSeconds(0);
+    setWaNotice(null);
   };
 
   const resolveFieldError = (field: string): string | null => {
@@ -620,10 +825,32 @@ export function FileComplaintPage() {
                   {t('verification.riskScoreLabel')}: {ver.riskScore}/100 ({ver.riskLevel})
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                 <div className="rounded-md bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-2.5 py-1.5">
-                  <span className="text-[#526170] dark:text-[#94A3B8]">{t('verification.mobileStatus')}: </span>
-                  <strong className="text-[#172B3A] dark:text-[#F1F5F9]">{ver.mobileVerificationStatus}</strong>
+                  <span className="text-[#526170] dark:text-[#94A3B8]">{t('verification.emailStatus')}: </span>
+                  <strong
+                    className={
+                      submittedResult.emailVerified
+                        ? 'text-[#1D7D50] dark:text-[#34D399]'
+                        : 'text-[#172B3A] dark:text-[#F1F5F9]'
+                    }
+                  >
+                    {submittedResult.emailVerified ? 'VERIFIED ✓' : 'UNVERIFIED'}
+                  </strong>
+                </div>
+                <div className="rounded-md bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-2.5 py-1.5">
+                  <span className="text-[#526170] dark:text-[#94A3B8]">{t('verification.whatsappStatus')}: </span>
+                  <strong
+                    className={
+                      ver.mobileVerificationStatus === 'VERIFIED'
+                        ? 'text-[#1D7D50] dark:text-[#34D399]'
+                        : 'text-[#172B3A] dark:text-[#F1F5F9]'
+                    }
+                  >
+                    {ver.mobileVerificationStatus === 'VERIFIED'
+                      ? `${ver.mobileVerificationStatus} ✓`
+                      : ver.mobileVerificationStatus}
+                  </strong>
                 </div>
                 <div className="rounded-md bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-2.5 py-1.5">
                   <span className="text-[#526170] dark:text-[#94A3B8]">{t('verification.gpsStatus')}: </span>
@@ -688,11 +915,405 @@ export function FileComplaintPage() {
       )}
 
       <form onSubmit={handleSubmit} noValidate className="space-y-6">
-        {/* Card A: Issue Details */}
+        {/* Card 1: Contact Information & Dual Email + WhatsApp OTP Verification */}
+        <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 transition-colors space-y-6">
+          <div className="border-b border-[#DCE5EC] dark:border-[#283A4B] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display font-semibold text-lg text-[#172B3A] dark:text-[#F1F5F9]">
+                {`1. ${t('fileComplaint.sec3Title').replace(/^\d+\.\s*/, '')}`}
+              </h2>
+              <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1">
+                {t('fileComplaint.sec3Sub')}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isEmailReady && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#269B65]/12 text-[#1D7D50] dark:text-[#34D399] text-xs font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('verification.emailVerifiedBadge')}</span>
+                </span>
+              )}
+              {isWhatsappReady && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#269B65]/12 text-[#1D7D50] dark:text-[#34D399] text-xs font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('verification.whatsappVerifiedBadge')}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <div>
+              <label
+                htmlFor="fullName"
+                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
+              >
+                {t('fileComplaint.fullNameLabel')} <span className="text-[#D9534F]">*</span>
+              </label>
+              <input
+                id="fullName"
+                name="fullName"
+                type="text"
+                required
+                value={form.fullName}
+                onChange={(e) => handleFieldChange('fullName', e.target.value)}
+                placeholder={t('fileComplaint.fullNamePlaceholder')}
+                className={`${INPUT_BASE_CLASS} ${
+                  fieldErrorKeys.fullName
+                    ? 'border-[#D9534F]'
+                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
+                }`}
+              />
+              {resolveFieldError('fullName') && (
+                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
+                  {resolveFieldError('fullName')}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="villageName"
+                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
+              >
+                {t('fileComplaint.villageLabel')} <span className="text-[#D9534F]">*</span>
+              </label>
+              <input
+                id="villageName"
+                name="villageName"
+                type="text"
+                required
+                value={form.villageName}
+                onChange={(e) => handleFieldChange('villageName', e.target.value)}
+                placeholder={t('fileComplaint.villagePlaceholder')}
+                className={`${INPUT_BASE_CLASS} ${
+                  fieldErrorKeys.villageName
+                    ? 'border-[#D9534F]'
+                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
+                }`}
+              />
+              {resolveFieldError('villageName') && (
+                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
+                  {resolveFieldError('villageName')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Email Verification Block */}
+          <div className="rounded-xl border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F8FAFC] dark:bg-[#192836] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="email"
+                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9]"
+              >
+                {t('fileComplaint.emailLabel')} <span className="text-[#D9534F]">*</span>
+              </label>
+              {isEmailReady && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D7D50] dark:text-[#34D399]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t('verification.emailVerifiedBadge')}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="email"
+                name="email"
+                type="email"
+                required
+                readOnly={isEmailReady}
+                value={form.email}
+                onChange={(e) => handleFieldChange('email', e.target.value)}
+                placeholder={t('fileComplaint.emailPlaceholder')}
+                className={`flex-1 min-w-0 ${INPUT_BASE_CLASS} ${
+                  isEmailReady ? 'opacity-85 bg-[#EEF3F7] dark:bg-[#15222E]' : ''
+                } ${
+                  fieldErrorKeys.email
+                    ? 'border-[#D9534F]'
+                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
+                }`}
+              />
+              {isEmailReady ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmailVerified(false);
+                    setVerifiedEmail('');
+                    setEmailOtpRequested(false);
+                    setEmailOtpCode('');
+                    setEmailNotice(null);
+                  }}
+                  className="inline-flex items-center justify-center px-4 py-2.5 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#1D2D3D] hover:border-[#168C83] text-xs font-semibold text-[#173B57] dark:text-[#2DD4BF] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {t('verification.changeBtn')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSendEmailOtp()}
+                  disabled={emailOtpSending || emailCooldownSeconds > 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#173B57]/25 dark:border-[#2DD4BF]/35 bg-white dark:bg-[#1D2D3D] hover:border-[#168C83] disabled:opacity-50 text-xs font-semibold text-[#173B57] dark:text-[#2DD4BF] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {emailOtpSending ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {emailCooldownSeconds > 0
+                      ? t('verification.resendIn', { seconds: emailCooldownSeconds })
+                      : t('verification.verifyEmailBtn')}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {resolveFieldError('email') && (
+              <p className="text-xs text-[#D9534F] dark:text-[#F87171]">
+                {resolveFieldError('email')}
+              </p>
+            )}
+
+            {emailOtpRequested && !isEmailReady && (
+              <div className="rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] p-3.5 flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label
+                    htmlFor="email-otp"
+                    className="block text-xs font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1"
+                  >
+                    {t('verification.emailOtpInputLabel')}
+                  </label>
+                  <input
+                    id="email-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={emailOtpCode}
+                    onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className={`${INPUT_BASE_CLASS} font-mono tracking-widest`}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyEmailOtp()}
+                    disabled={emailOtpVerifying}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    {emailOtpVerifying && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>{t('verification.verifyEmailOtpBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendEmailOtp()}
+                    disabled={emailOtpSending || emailCooldownSeconds > 0}
+                    className="inline-flex items-center justify-center px-3.5 py-2.5 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] disabled:opacity-50 text-xs font-semibold text-[#172B3A] dark:text-[#F1F5F9] whitespace-nowrap cursor-pointer"
+                  >
+                    {emailCooldownSeconds > 0
+                      ? t('verification.resendIn', { seconds: emailCooldownSeconds })
+                      : t('verification.resendOtp')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {emailNotice && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
+                  emailNotice.type === 'success'
+                    ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+                    : emailNotice.type === 'warning'
+                      ? 'border-[#E5A12C]/50 bg-[#E5A12C]/10 text-[#172B3A] dark:text-[#FDE68A]'
+                      : 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
+                }`}
+              >
+                {emailNotice.type === 'success' ? (
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <div className="space-y-1">
+                  <p className="font-medium">{emailNotice.text}</p>
+                  {emailNotice.requiredEnvVars && (
+                    <p className="font-mono text-[11px] opacity-85">
+                      Required: {emailNotice.requiredEnvVars.join(', ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* WhatsApp Mobile Verification Block */}
+          <div className="rounded-xl border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F8FAFC] dark:bg-[#192836] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="mobileNumber"
+                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9]"
+              >
+                {t('fileComplaint.mobileLabel')} <span className="text-[#D9534F]">*</span>
+              </label>
+              {isWhatsappReady && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D7D50] dark:text-[#34D399]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t('verification.whatsappVerifiedBadge')}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="flex flex-1 min-w-0">
+                <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-[#DCE5EC] dark:border-[#283A4B] bg-[#EEF3F7] dark:bg-[#15222E] text-sm font-semibold text-[#172B3A] dark:text-[#CBD5E1] select-none">
+                  +91
+                </span>
+                <input
+                  id="mobileNumber"
+                  name="mobileNumber"
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={14}
+                  required
+                  readOnly={isWhatsappReady}
+                  value={form.mobileNumber}
+                  onChange={(e) => handleFieldChange('mobileNumber', e.target.value)}
+                  placeholder="Enter 10-digit mobile number"
+                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-r-lg border text-sm text-[#172B3A] dark:text-[#F1F5F9] bg-white dark:bg-[#1D2D3D] placeholder:text-[#94A3B8] dark:placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#168C83]/30 focus:border-[#168C83] transition-colors ${
+                    isWhatsappReady ? 'opacity-85 bg-[#EEF3F7] dark:bg-[#15222E]' : ''
+                  } ${
+                    fieldErrorKeys.mobileNumber
+                      ? 'border-[#D9534F]'
+                      : 'border-[#DCE5EC] dark:border-[#283A4B]'
+                  }`}
+                />
+              </div>
+
+              {isWhatsappReady ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWhatsappVerified(false);
+                    setVerifiedMobile('');
+                    setWaOtpRequested(false);
+                    setWaOtpCode('');
+                    setWaNotice(null);
+                  }}
+                  className="inline-flex items-center justify-center px-4 py-2.5 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#1D2D3D] hover:border-[#168C83] text-xs font-semibold text-[#173B57] dark:text-[#2DD4BF] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {t('verification.changeBtn')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSendWhatsAppOtp()}
+                  disabled={waOtpSending || waCooldownSeconds > 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#168C83]/35 bg-[#168C83]/10 hover:bg-[#168C83]/18 disabled:opacity-50 text-xs font-semibold text-[#0F6E67] dark:text-[#2DD4BF] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {waOtpSending ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {waCooldownSeconds > 0
+                      ? t('verification.resendIn', { seconds: waCooldownSeconds })
+                      : t('verification.verifyWhatsappBtn')}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {resolveFieldError('mobileNumber') && (
+              <p className="text-xs text-[#D9534F] dark:text-[#F87171]">
+                {resolveFieldError('mobileNumber')}
+              </p>
+            )}
+
+            {waOtpRequested && !isWhatsappReady && (
+              <div className="rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] p-3.5 flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label
+                    htmlFor="whatsapp-otp"
+                    className="block text-xs font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1"
+                  >
+                    {t('verification.whatsappOtpInputLabel')}
+                  </label>
+                  <input
+                    id="whatsapp-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={waOtpCode}
+                    onChange={(e) => setWaOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className={`${INPUT_BASE_CLASS} font-mono tracking-widest`}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyWhatsAppOtp()}
+                    disabled={waOtpVerifying}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    {waOtpVerifying && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>{t('verification.verifyWhatsappOtpBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendWhatsAppOtp()}
+                    disabled={waOtpSending || waCooldownSeconds > 0}
+                    className="inline-flex items-center justify-center px-3.5 py-2.5 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] disabled:opacity-50 text-xs font-semibold text-[#172B3A] dark:text-[#F1F5F9] whitespace-nowrap cursor-pointer"
+                  >
+                    {waCooldownSeconds > 0
+                      ? t('verification.resendIn', { seconds: waCooldownSeconds })
+                      : t('verification.resendOtp')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {waNotice && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
+                  waNotice.type === 'success'
+                    ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+                    : waNotice.type === 'warning'
+                      ? 'border-[#E5A12C]/50 bg-[#E5A12C]/10 text-[#172B3A] dark:text-[#FDE68A]'
+                      : 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
+                }`}
+              >
+                {waNotice.type === 'success' ? (
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <div className="space-y-1">
+                  <p className="font-medium">{waNotice.text}</p>
+                  {waNotice.requiredEnvVars && (
+                    <p className="font-mono text-[11px] opacity-85">
+                      Required: {waNotice.requiredEnvVars.join(', ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Card 2: Issue Details & GPS Location */}
         <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 transition-colors">
           <div className="border-b border-[#DCE5EC] dark:border-[#283A4B] pb-4 mb-6">
             <h2 className="font-display font-semibold text-lg text-[#172B3A] dark:text-[#F1F5F9]">
-              {t('fileComplaint.sec1Title')}
+              {`2. ${t('fileComplaint.sec1Title').replace(/^\d+\.\s*/, '')}`}
             </h2>
             <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1">
               {t('fileComplaint.sec1Sub')}
@@ -891,11 +1512,11 @@ export function FileComplaintPage() {
           </div>
         </section>
 
-        {/* Card B: Attach Image */}
+        {/* Card 3: Attach Image */}
         <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 transition-colors">
           <div className="border-b border-[#DCE5EC] dark:border-[#283A4B] pb-4 mb-6">
             <h2 className="font-display font-semibold text-lg text-[#172B3A] dark:text-[#F1F5F9]">
-              {t('fileComplaint.sec2Title')}
+              {`3. ${t('fileComplaint.sec2Title').replace(/^\d+\.\s*/, '')}`}
             </h2>
             <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1">
               {t('fileComplaint.sec2Sub')}
@@ -962,230 +1583,26 @@ export function FileComplaintPage() {
           )}
         </section>
 
-        {/* Card C: Contact Information & Citizen OTP Verification */}
-        <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 transition-colors space-y-6">
-          <div className="border-b border-[#DCE5EC] dark:border-[#283A4B] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display font-semibold text-lg text-[#172B3A] dark:text-[#F1F5F9]">
-                {t('fileComplaint.sec3Title')}
-              </h2>
-              <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1">
-                {t('fileComplaint.sec3Sub')}
-              </p>
-            </div>
-            {citizenProfile && (
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#269B65]/12 text-[#1D7D50] dark:text-[#34D399] text-xs font-semibold">
-                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="font-mono">{citizenProfile.citizenCode}</span>
-                <span>· {t('verification.mobileVerifiedLabel')}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div>
-              <label
-                htmlFor="fullName"
-                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
-              >
-                {t('fileComplaint.fullNameLabel')} <span className="text-[#D9534F]">*</span>
-              </label>
-              <input
-                id="fullName"
-                name="fullName"
-                type="text"
-                required
-                value={form.fullName}
-                onChange={(e) => handleFieldChange('fullName', e.target.value)}
-                placeholder={t('fileComplaint.fullNamePlaceholder')}
-                className={`${INPUT_BASE_CLASS} ${
-                  fieldErrorKeys.fullName
-                    ? 'border-[#D9534F]'
-                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
-                }`}
-              />
-              {resolveFieldError('fullName') && (
-                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
-                  {resolveFieldError('fullName')}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="villageName"
-                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
-              >
-                {t('fileComplaint.villageLabel')} <span className="text-[#D9534F]">*</span>
-              </label>
-              <input
-                id="villageName"
-                name="villageName"
-                type="text"
-                required
-                value={form.villageName}
-                onChange={(e) => handleFieldChange('villageName', e.target.value)}
-                placeholder={t('fileComplaint.villagePlaceholder')}
-                className={`${INPUT_BASE_CLASS} ${
-                  fieldErrorKeys.villageName
-                    ? 'border-[#D9534F]'
-                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
-                }`}
-              />
-              {resolveFieldError('villageName') && (
-                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
-                  {resolveFieldError('villageName')}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="email"
-                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
-              >
-                {t('fileComplaint.emailLabel')} <span className="text-[#D9534F]">*</span>
-              </label>
-              <input
-                id="email"
-                name="email"
-                type="email"
-                required
-                value={form.email}
-                onChange={(e) => handleFieldChange('email', e.target.value)}
-                placeholder={t('fileComplaint.emailPlaceholder')}
-                className={`${INPUT_BASE_CLASS} ${
-                  fieldErrorKeys.email
-                    ? 'border-[#D9534F]'
-                    : 'border-[#DCE5EC] dark:border-[#283A4B]'
-                }`}
-              />
-              {resolveFieldError('email') && (
-                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
-                  {resolveFieldError('email')}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="mobileNumber"
-                className="block text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1.5"
-              >
-                {t('fileComplaint.mobileLabel')} <span className="text-[#D9534F]">*</span>
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="mobileNumber"
-                  name="mobileNumber"
-                  type="tel"
-                  required
-                  value={form.mobileNumber}
-                  onChange={(e) => handleFieldChange('mobileNumber', e.target.value)}
-                  placeholder={t('fileComplaint.mobilePlaceholder')}
-                  className={`flex-1 min-w-0 ${INPUT_BASE_CLASS} ${
-                    fieldErrorKeys.mobileNumber
-                      ? 'border-[#D9534F]'
-                      : 'border-[#DCE5EC] dark:border-[#283A4B]'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={handleSendOtp}
-                  disabled={otpSending || Boolean(citizenProfile)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] hover:border-[#168C83] disabled:opacity-50 text-xs font-semibold text-[#173B57] dark:text-[#2DD4BF] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {otpSending ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{citizenProfile ? t('verification.verifiedBtn') : t('verification.sendOtpBtn')}</span>
-                </button>
-              </div>
-              {resolveFieldError('mobileNumber') && (
-                <p className="mt-1.5 text-xs text-[#D9534F] dark:text-[#F87171]">
-                  {resolveFieldError('mobileNumber')}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* OTP Verification Input Row */}
-          {otpRequested && !citizenProfile && (
-            <div className="rounded-xl border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-              <div className="flex-1">
-                <label
-                  htmlFor="citizen-otp"
-                  className="block text-xs font-semibold text-[#172B3A] dark:text-[#F1F5F9] mb-1"
-                >
-                  {t('verification.otpInputLabel')}
-                </label>
-                <input
-                  id="citizen-otp"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  placeholder="6-digit OTP"
-                  className={INPUT_BASE_CLASS}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handleVerifyOtp}
-                disabled={otpVerifying}
-                className="sm:mt-5 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-              >
-                {otpVerifying && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                <span>{t('verification.verifyOtpBtn')}</span>
-              </button>
-            </div>
-          )}
-
-          {otpNotice && (
-            <div
-              role="status"
-              className={`rounded-xl border px-4 py-3 text-xs flex items-start gap-2.5 ${
-                otpNotice.type === 'success'
-                  ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
-                  : otpNotice.type === 'warning'
-                    ? 'border-[#E5A12C]/50 bg-[#E5A12C]/10 text-[#172B3A] dark:text-[#FDE68A]'
-                    : 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
-              }`}
-            >
-              {otpNotice.type === 'success' ? (
-                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              ) : (
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <div className="space-y-1">
-                <p className="font-medium">{otpNotice.text}</p>
-                {otpNotice.requiredEnvVars && (
-                  <p className="font-mono text-[11px] opacity-85">
-                    {otpNotice.requiredEnvVars.join(' | ')}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-
         {/* Card D: Submission */}
         <section className="bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] rounded-xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors">
-          <div>
+          <div className="space-y-1.5">
             <h2 className="font-display font-semibold text-base text-[#172B3A] dark:text-[#F1F5F9]">
               {t('fileComplaint.readyTitle')}
             </h2>
-            <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1">
+            <p className="text-xs text-[#526170] dark:text-[#94A3B8]">
               {t('fileComplaint.readySub')}
             </p>
+            {canSubmitVerified && (
+              <p className="text-xs font-medium text-[#1D7D50] dark:text-[#34D399] flex items-center gap-1.5 pt-0.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t('verification.dualCompleteBanner')}</span>
+              </p>
+            )}
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 px-7 py-3 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-7 py-3 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {submitting ? (
               <>

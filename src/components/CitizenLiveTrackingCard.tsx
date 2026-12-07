@@ -24,7 +24,6 @@ import {
   buildCoordinatesText,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsViewUrl,
-  GOOGLE_MAPS_API_KEY,
   logGpsPermissionEvent,
   updateCitizenLiveLocation,
 } from '../services/api';
@@ -35,7 +34,9 @@ import {
   MapOverlayControls,
   MapTypeSelector,
   type GoogleMapTypeId,
+  useGoogleMapsAvailable,
 } from './GoogleMapsControls';
+import { LeafletLiveTrackingMap } from './LeafletOsmMaps';
 
 const PENDING_OFFLINE_KEY = 'gramseva_pending_live_gps';
 const LIVE_MAP_ID = 'citizen-live-tracking-map';
@@ -93,6 +94,7 @@ export function CitizenLiveTrackingCard({
 }: CitizenLiveTrackingCardProps) {
   const { t } = useTranslation();
   const { formatDate } = useLanguage();
+  const googleMapsAvailable = useGoogleMapsAvailable();
 
   const initialStatus: TrackingStatus =
     complaint.trackingStatus === 'ACTIVE' || complaint.trackingEnabled
@@ -831,13 +833,19 @@ export function CitizenLiveTrackingCard({
 
       {shouldShowMap && (
         <div className="space-y-2.5">
-          {!GOOGLE_MAPS_API_KEY ? (
-            <div className="w-full h-56 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D] flex flex-col items-center justify-center p-6 text-center text-xs text-[#526170] dark:text-[#94A3B8]">
-              <MapPin className="w-7 h-7 text-[#168C83] mb-2" aria-hidden="true" />
-              <p className="font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
-                {t('gps.mapKeyMissing')}
-              </p>
-            </div>
+          {!googleMapsAvailable ? (
+            <LeafletLiveTrackingMap
+              submittedPos={submittedPos}
+              livePos={livePos}
+              accuracyMeters={liveCoords?.acc ?? null}
+              cameraFocus={cameraFocus}
+              mapType={mapType}
+              onMapTypeChange={setMapType}
+              onRecenter={() => {
+                if (livePos) setCameraFocus({ ...livePos });
+                else if (submittedPos) setCameraFocus({ ...submittedPos });
+              }}
+            />
           ) : (
             <div className="relative w-full h-60 sm:h-72 rounded-lg overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D]">
               <GoogleMap

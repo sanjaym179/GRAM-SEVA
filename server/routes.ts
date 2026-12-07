@@ -6,8 +6,10 @@ import multer from 'multer';
 import {
   type AuthenticatedRequest,
   generateOtpCode,
+  hashChannelOtp,
   hashOtp,
   hashPassword,
+  isValidIndianMobile,
   maskMobileNumber,
   normalizeMobileNumber,
   optionalCitizen,
@@ -15,9 +17,12 @@ import {
   safeCompareStrings,
   signAdminToken,
   signCitizenToken,
+  signVerificationSessionToken,
   verifyAdminToken,
+  verifyChannelOtpHash,
   verifyOtpHash,
   verifyPassword,
+  verifyVerificationSessionToken,
 } from './auth.ts';
 import {
   db,
@@ -28,10 +33,18 @@ import {
   VALID_STATUSES,
 } from './db.ts';
 import {
+  buildEmailOtpTemplate,
+  buildWhatsAppOtpMessage,
   createAndDispatchNotification,
   dispatchComplaintLifecycleNotifications,
+  dispatchEmailViaProvider,
   dispatchSmsViaProvider,
+  dispatchWhatsAppViaProvider,
+  getDetailedOtpConfigSnapshot,
+  getEffectiveSetting,
   getNotificationConfigStatus,
+  isValidEmailAddress,
+  saveProviderSettings,
 } from './notificationService.ts';
 import {
   assessComplaintVerification,
@@ -84,6 +97,26 @@ function getServerGoogleMapsKey(): string {
     process.env.VITE_GOOGLE_MAPS_API_KEY ||
     ''
   ).trim();
+}
+
+const REVERSE_GEO_CACHE = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
+
+function getCachedReverseGeocode(key: string): Record<string, unknown> | null {
+  const hit = REVERSE_GEO_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    REVERSE_GEO_CACHE.delete(key);
+    return null;
+  }
+  return hit.payload;
+}
+
+function setCachedReverseGeocode(key: string, payload: Record<string, unknown>): void {
+  if (REVERSE_GEO_CACHE.size >= 400) {
+    const oldestKey = REVERSE_GEO_CACHE.keys().next().value;
+    if (oldestKey) REVERSE_GEO_CACHE.delete(oldestKey);
+  }
+  REVERSE_GEO_CACHE.set(key, { payload, expiresAt: Date.now() + 10 * 60 * 1000 });
 }
 
 function buildGoogleMapsLinks(
@@ -566,7 +599,7 @@ function getComplaintNotificationStatuses(complaintId: string) {
        FROM notifications
        WHERE complaint_id = ?
          AND recipient_role = 'CITIZEN'
-         AND channel IN ('EMAIL', 'SMS')
+         AND channel IN ('EMAIL', 'SMS', 'WHATSAPP')
        ORDER BY notification_id DESC`
     )
     .all(complaintId) as Array<{
@@ -578,6 +611,7 @@ function getComplaintNotificationStatuses(complaintId: string) {
 
   const emailRow = rows.find((r) => r.channel === 'EMAIL');
   const smsRow = rows.find((r) => r.channel === 'SMS');
+  const whatsappRow = rows.find((r) => r.channel === 'WHATSAPP');
 
   return {
     emailStatus: emailRow ? String(emailRow.delivery_status) : 'PENDING',
@@ -586,6 +620,9 @@ function getComplaintNotificationStatuses(complaintId: string) {
     smsStatus: smsRow ? String(smsRow.delivery_status) : 'PENDING',
     smsProvider: smsRow ? String(smsRow.provider || 'NONE') : 'NONE',
     smsDeliveredAt: smsRow?.delivered_at ?? null,
+    whatsappStatus: whatsappRow ? String(whatsappRow.delivery_status) : 'PENDING',
+    whatsappProvider: whatsappRow ? String(whatsappRow.provider || 'NONE') : 'NONE',
+    whatsappDeliveredAt: whatsappRow?.delivered_at ?? null,
   };
 }
 
@@ -837,6 +874,13 @@ export function createApiRouter() {
     }
 
     const rawLang = String(req.query.lang || 'en').replace(/[^a-zA-Z-]/g, '').slice(0, 10) || 'en';
+    const cacheKey = `${lat.toFixed(5)},${lon.toFixed(5)},${rawLang}`;
+    const cached = getCachedReverseGeocode(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const googleKey = getServerGoogleMapsKey();
 
     if (googleKey) {
@@ -863,24 +907,18 @@ export function createApiRouter() {
         clearTimeout(timeoutId);
 
         const rawText = await gRes.text();
-        if (isGoogleQuotaPayload(gRes.status, rawText)) {
-          res.status(429).json({
-            error: 'Google Maps Geocoding quota exceeded.',
-            quotaExceeded: true,
-          });
-          return;
-        }
-
-        if (gRes.ok) {
+        if (gRes.ok && !isGoogleQuotaPayload(gRes.status, rawText)) {
           const parsed = JSON.parse(rawText) as { results?: GoogleGeocodeResultItem[] };
           if (Array.isArray(parsed.results) && parsed.results.length > 0) {
             const first = parsed.results[0];
-            res.json(parseGoogleGeocodeItem(first, lat, lon));
+            const payload = parseGoogleGeocodeItem(first, lat, lon);
+            setCachedReverseGeocode(cacheKey, payload);
+            res.json(payload);
             return;
           }
         }
       } catch {
-        // Fall through cleanly to Nominatim/coordinate fallback if network unavailable
+        // Fall through cleanly to Nominatim/coordinate fallback if Google unavailable or rate-limited
       }
     }
 
@@ -931,12 +969,19 @@ export function createApiRouter() {
       const street =
         addr.house_number && addr.road
           ? `${addr.house_number} ${addr.road}`
-          : addr.road || addr.pedestrian || addr.residential || '';
+          : addr.road ||
+            addr.pedestrian ||
+            addr.residential ||
+            addr.footway ||
+            addr.path ||
+            addr.neighbourhood ||
+            '';
       const villageName =
         addr.village ||
         addr.hamlet ||
         addr.suburb ||
         addr.town ||
+        addr.locality ||
         addr.neighbourhood ||
         addr.city_district ||
         addr.city ||
@@ -971,7 +1016,7 @@ export function createApiRouter() {
           ? uniqueParts.join(', ')
           : data.display_name || `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
 
-      res.json({
+      const payload = {
         latitude: lat,
         longitude: lon,
         street,
@@ -985,7 +1030,9 @@ export function createApiRouter() {
         addressLine,
         displayName: data.display_name || addressLine,
         provider: 'openstreetmap-nominatim',
-      });
+      };
+      setCachedReverseGeocode(cacheKey, payload);
+      res.json(payload);
     } catch {
       res.status(200).json({
         latitude: lat,
@@ -1039,15 +1086,7 @@ export function createApiRouter() {
         clearTimeout(timeoutId);
 
         const rawText = await gRes.text();
-        if (isGoogleQuotaPayload(gRes.status, rawText)) {
-          res.status(429).json({
-            error: 'Google Maps Geocoding quota exceeded.',
-            quotaExceeded: true,
-          });
-          return;
-        }
-
-        if (gRes.ok) {
+        if (gRes.ok && !isGoogleQuotaPayload(gRes.status, rawText)) {
           const parsed = JSON.parse(rawText) as { results?: GoogleGeocodeResultItem[] };
           const items = Array.isArray(parsed.results)
             ? parsed.results
@@ -1143,6 +1182,671 @@ export function createApiRouter() {
       `INSERT INTO gps_permission_events (status, context, created_at) VALUES (?, ?, ?)`
     ).run(statusRaw, contextRaw || 'COMPLAINT_FORM', new Date().toISOString());
     res.status(201).json({ recorded: true });
+  });
+
+  // --- Dual Email & WhatsApp OTP Authentication Endpoints ---
+
+  interface ComplaintAuthSessionRow {
+    session_id: string;
+    user_id: number | null;
+    complaint_id: string | null;
+    email: string | null;
+    email_verified: number;
+    email_verified_at: string | null;
+    mobile_number: string | null;
+    whatsapp_verified: number;
+    mobile_verified_at: string | null;
+    submitted_at: string | null;
+    consumed_at: string | null;
+    expires_at: string;
+    created_at: string;
+    updated_at: string;
+  }
+
+  function getActiveAuthSession(rawToken: unknown): ComplaintAuthSessionRow | null {
+    const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+    if (!token) return null;
+    const payload = verifyVerificationSessionToken(token);
+    if (!payload) return null;
+    const row = db
+      .prepare('SELECT * FROM complaint_auth_sessions WHERE session_id = ?')
+      .get(payload.sessionId) as unknown as ComplaintAuthSessionRow | undefined;
+    if (!row || row.consumed_at !== null || Date.parse(row.expires_at) < Date.now()) {
+      return null;
+    }
+    return row;
+  }
+
+  function resolveOrCreateAuthSession(rawToken: unknown): {
+    session: ComplaintAuthSessionRow;
+    verificationToken: string;
+  } {
+    const existing = getActiveAuthSession(rawToken);
+    if (existing) {
+      return {
+        session: existing,
+        verificationToken: signVerificationSessionToken(existing.session_id),
+      };
+    }
+
+    const sessionId = `VER-${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    db.prepare(
+      `INSERT INTO complaint_auth_sessions (
+        session_id, email_verified, whatsapp_verified, expires_at, created_at, updated_at
+      ) VALUES (?, 0, 0, ?, ?, ?)`
+    ).run(sessionId, expiresAt, nowIso, nowIso);
+
+    const created = db
+      .prepare('SELECT * FROM complaint_auth_sessions WHERE session_id = ?')
+      .get(sessionId) as unknown as ComplaintAuthSessionRow;
+
+    return {
+      session: created,
+      verificationToken: signVerificationSessionToken(sessionId),
+    };
+  }
+
+  router.get('/auth/verification-providers', (_req: Request, res: Response) => {
+    const cfg = getNotificationConfigStatus();
+    res.json({
+      emailConfigured: cfg.emailConfigured,
+      emailProvider: cfg.emailProvider,
+      whatsappConfigured: cfg.whatsappConfigured,
+      whatsappProvider: cfg.whatsappProvider,
+    });
+  });
+
+  router.post('/auth/email/send-otp', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const headerToken = req.headers['x-verification-token'];
+    const rawToken = body.verificationToken || (typeof headerToken === 'string' ? headerToken : '');
+
+    if (!isValidEmailAddress(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const { session, verificationToken } = resolveOrCreateAuthSession(rawToken);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const lastSentRow = db
+      .prepare(
+        `SELECT created_at
+         FROM citizen_otps
+         WHERE channel = 'EMAIL'
+           AND (session_id = ? OR LOWER(COALESCE(email, '')) = ?)
+           AND delivery_status = 'SENT'
+         ORDER BY otp_id DESC LIMIT 1`
+      )
+      .get(session.session_id, cleanEmail) as { created_at: string } | undefined;
+
+    if (lastSentRow) {
+      const elapsedMs = nowMs - Date.parse(lastSentRow.created_at);
+      if (elapsedMs >= 0 && elapsedMs < 60 * 1000) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((60 * 1000 - elapsedMs) / 1000));
+        res.status(429).json({
+          error: `Please wait ${retryAfterSeconds}s before requesting another Email OTP.`,
+          retryAfterSeconds,
+          verificationToken,
+        });
+        return;
+      }
+    }
+
+    const fifteenMinAgo = new Date(nowMs - 15 * 60 * 1000).toISOString();
+    const recentCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM citizen_otps
+         WHERE channel = 'EMAIL'
+           AND LOWER(COALESCE(email, '')) = ?
+           AND delivery_status != 'PENDING_CONFIG'
+           AND created_at >= ?`
+      )
+      .get(cleanEmail, fifteenMinAgo) as { cnt: number };
+
+    if ((recentCountRow?.cnt ?? 0) >= 5) {
+      res.status(429).json({
+        error: 'Too many Email OTP requests for this address. Please try again in 15 minutes.',
+        verificationToken,
+      });
+      return;
+    }
+
+    // Invalidate prior unverified Email OTPs for this session/email and reset email verified flag on session
+    db.prepare(
+      `UPDATE citizen_otps
+       SET invalidated_at = ?
+       WHERE channel = 'EMAIL'
+         AND verified_at IS NULL
+         AND invalidated_at IS NULL
+         AND (session_id = ? OR LOWER(COALESCE(email, '')) = ?)`
+    ).run(nowIso, session.session_id, cleanEmail);
+
+    db.prepare(
+      `UPDATE complaint_auth_sessions
+       SET email = ?, email_verified = 0, email_verified_at = NULL, updated_at = ?
+       WHERE session_id = ?`
+    ).run(cleanEmail, nowIso, session.session_id);
+
+    const otp = generateOtpCode();
+    const otpHash = hashChannelOtp('EMAIL', session.session_id, cleanEmail, otp);
+    const expiresAt = new Date(nowMs + 5 * 60 * 1000).toISOString();
+    const emailTemplate = buildEmailOtpTemplate(otp);
+
+    const dispatch = await dispatchEmailViaProvider(
+      cleanEmail,
+      emailTemplate.subject,
+      emailTemplate.textBody,
+      emailTemplate.htmlBody
+    );
+
+    const insertRes = db
+      .prepare(
+        `INSERT INTO citizen_otps (
+          mobile_number, email, channel, session_id, otp_hash, purpose, attempts,
+          delivery_status, provider, expires_at, created_at
+        ) VALUES ('', ?, 'EMAIL', ?, ?, 'VERIFY_EMAIL', 0, ?, ?, ?, ?)`
+      )
+      .run(cleanEmail, session.session_id, otpHash, dispatch.status, dispatch.provider, expiresAt, nowIso);
+
+    const otpId = Number(insertRes.lastInsertRowid);
+    const cfg = getNotificationConfigStatus();
+
+    if (dispatch.status === 'PENDING_CONFIG') {
+      res.status(200).json({
+        otpId,
+        otpSent: false,
+        deliveryStatus: 'PENDING_CONFIG',
+        provider: dispatch.provider,
+        emailConfigured: false,
+        verificationToken,
+        expiresAt,
+        cooldownSeconds: 60,
+        message:
+          'Email service credentials are not configured on the server yet, so an Email OTP cannot be sent automatically.',
+        missingEnvVars: cfg.emailMissingEnvVars,
+        requiredEnvVars: cfg.emailRequiredEnvVars,
+      });
+      return;
+    }
+
+    if (dispatch.status === 'FAILED') {
+      res.status(502).json({
+        otpId,
+        otpSent: false,
+        deliveryStatus: 'FAILED',
+        provider: dispatch.provider,
+        emailConfigured: true,
+        verificationToken,
+        error: `Unable to send Email OTP via ${dispatch.provider}: ${dispatch.detail}`,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      otpId,
+      otpSent: true,
+      deliveryStatus: dispatch.status,
+      provider: dispatch.provider,
+      emailConfigured: true,
+      verificationToken,
+      expiresAt,
+      cooldownSeconds: 60,
+      message: `A 6-digit verification OTP has been sent to ${cleanEmail}. Valid for 5 minutes.`,
+    });
+  });
+
+  router.post('/auth/email/verify-otp', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const otp = String(body.otp || '').trim();
+    const headerToken = req.headers['x-verification-token'];
+    const rawToken = body.verificationToken || (typeof headerToken === 'string' ? headerToken : '');
+
+    if (!isValidEmailAddress(cleanEmail)) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: 'Please enter the 6-digit Email OTP.' });
+      return;
+    }
+
+    const session = getActiveAuthSession(rawToken);
+    if (!session) {
+      res.status(400).json({ error: 'Verification session expired or invalid. Please request a new Email OTP.' });
+      return;
+    }
+
+    const otpRow = db
+      .prepare(
+        `SELECT * FROM citizen_otps
+         WHERE channel = 'EMAIL'
+           AND session_id = ?
+           AND LOWER(COALESCE(email, '')) = ?
+           AND verified_at IS NULL
+           AND invalidated_at IS NULL
+           AND consumed_at IS NULL
+         ORDER BY otp_id DESC LIMIT 1`
+      )
+      .get(session.session_id, cleanEmail) as
+      | {
+          otp_id: number;
+          otp_hash: string;
+          attempts: number;
+          delivery_status: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (!otpRow) {
+      res.status(400).json({ error: 'No active Email OTP request found for this email address. Please click Verify Email.' });
+      return;
+    }
+    if (otpRow.delivery_status === 'PENDING_CONFIG' || otpRow.delivery_status === 'FAILED') {
+      res.status(400).json({
+        error: 'Email OTP delivery did not complete because email credentials are not configured.',
+      });
+      return;
+    }
+    if (Date.parse(otpRow.expires_at) < Date.now()) {
+      res.status(400).json({ error: 'Email OTP has expired. Please request a new OTP.' });
+      return;
+    }
+    if (otpRow.attempts >= 5) {
+      res.status(429).json({ error: 'Maximum Email OTP attempts exceeded. Please request a new OTP.' });
+      return;
+    }
+
+    if (!verifyChannelOtpHash('EMAIL', session.session_id, cleanEmail, otp, otpRow.otp_hash)) {
+      const nextAttempts = otpRow.attempts + 1;
+      db.prepare('UPDATE citizen_otps SET attempts = ? WHERE otp_id = ?').run(nextAttempts, otpRow.otp_id);
+      const remaining = Math.max(0, 5 - nextAttempts);
+      res.status(401).json({
+        error:
+          remaining > 0
+            ? `Incorrect Email OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Incorrect Email OTP. Maximum attempts exceeded — please request a new OTP.',
+        remainingAttempts: remaining,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE citizen_otps SET verified_at = ?, consumed_at = ? WHERE otp_id = ?').run(
+      nowIso,
+      nowIso,
+      otpRow.otp_id
+    );
+
+    db.prepare(
+      `UPDATE complaint_auth_sessions
+       SET email = ?, email_verified = 1, email_verified_at = ?, updated_at = ?
+       WHERE session_id = ?`
+    ).run(cleanEmail, nowIso, nowIso, session.session_id);
+
+    db.prepare(
+      `UPDATE users
+       SET email_verified = 1, email_verified_at = ?
+       WHERE LOWER(email) = ? AND role = 'CITIZEN'`
+    ).run(nowIso, cleanEmail);
+
+    const verificationToken = signVerificationSessionToken(session.session_id);
+    res.json({
+      verified: true,
+      email: cleanEmail,
+      emailVerifiedAt: nowIso,
+      verificationToken,
+      message: 'Email Verified ✓',
+      session: {
+        emailVerified: true,
+        whatsappVerified: session.whatsapp_verified === 1,
+        emailVerifiedAt: nowIso,
+        mobileVerifiedAt: session.mobile_verified_at,
+      },
+    });
+  });
+
+  router.post('/auth/whatsapp/send-otp', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const mobileRaw = String(body.mobileNumber || '').trim();
+    const cleanEmail = String(body.email || '').trim().toLowerCase() || null;
+    const headerToken = req.headers['x-verification-token'];
+    const rawToken = body.verificationToken || (typeof headerToken === 'string' ? headerToken : '');
+
+    if (!isValidIndianMobile(mobileRaw)) {
+      res.status(400).json({
+        error: 'Please enter a valid 10-digit Indian mobile number (starting with 6–9).',
+      });
+      return;
+    }
+
+    const normMobile = normalizeMobileNumber(mobileRaw);
+    const { session, verificationToken } = resolveOrCreateAuthSession(rawToken);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const lastSentRow = db
+      .prepare(
+        `SELECT created_at
+         FROM citizen_otps
+         WHERE channel = 'WHATSAPP'
+           AND (session_id = ? OR mobile_number = ?)
+           AND delivery_status = 'SENT'
+         ORDER BY otp_id DESC LIMIT 1`
+      )
+      .get(session.session_id, normMobile) as { created_at: string } | undefined;
+
+    if (lastSentRow) {
+      const elapsedMs = nowMs - Date.parse(lastSentRow.created_at);
+      if (elapsedMs >= 0 && elapsedMs < 60 * 1000) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((60 * 1000 - elapsedMs) / 1000));
+        res.status(429).json({
+          error: `Please wait ${retryAfterSeconds}s before requesting another WhatsApp OTP.`,
+          retryAfterSeconds,
+          verificationToken,
+        });
+        return;
+      }
+    }
+
+    const fifteenMinAgo = new Date(nowMs - 15 * 60 * 1000).toISOString();
+    const recentCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM citizen_otps
+         WHERE channel = 'WHATSAPP'
+           AND mobile_number = ?
+           AND delivery_status != 'PENDING_CONFIG'
+           AND created_at >= ?`
+      )
+      .get(normMobile, fifteenMinAgo) as { cnt: number };
+
+    if ((recentCountRow?.cnt ?? 0) >= 5) {
+      res.status(429).json({
+        error: 'Too many WhatsApp OTP requests for this number. Please try again in 15 minutes.',
+        verificationToken,
+      });
+      return;
+    }
+
+    // Invalidate prior unverified WhatsApp OTPs for this session/number and reset WhatsApp verified flag on session
+    db.prepare(
+      `UPDATE citizen_otps
+       SET invalidated_at = ?
+       WHERE channel = 'WHATSAPP'
+         AND verified_at IS NULL
+         AND invalidated_at IS NULL
+         AND (session_id = ? OR mobile_number = ?)`
+    ).run(nowIso, session.session_id, normMobile);
+
+    db.prepare(
+      `UPDATE complaint_auth_sessions
+       SET mobile_number = ?, whatsapp_verified = 0, mobile_verified_at = NULL, updated_at = ?
+       WHERE session_id = ?`
+    ).run(normMobile, nowIso, session.session_id);
+
+    const otp = generateOtpCode();
+    const otpHash = hashChannelOtp('WHATSAPP', session.session_id, normMobile, otp);
+    const expiresAt = new Date(nowMs + 5 * 60 * 1000).toISOString();
+    const waMessage = buildWhatsAppOtpMessage(otp);
+
+    const dispatch = await dispatchWhatsAppViaProvider(normMobile, waMessage, {
+      kind: 'OTP',
+      otpCode: otp,
+    });
+
+    const insertRes = db
+      .prepare(
+        `INSERT INTO citizen_otps (
+          mobile_number, email, channel, session_id, otp_hash, purpose, attempts,
+          delivery_status, provider, expires_at, created_at
+        ) VALUES (?, ?, 'WHATSAPP', ?, ?, 'VERIFY_WHATSAPP', 0, ?, ?, ?, ?)`
+      )
+      .run(normMobile, cleanEmail, session.session_id, otpHash, dispatch.status, dispatch.provider, expiresAt, nowIso);
+
+    const otpId = Number(insertRes.lastInsertRowid);
+    const cfg = getNotificationConfigStatus();
+
+    if (dispatch.status === 'PENDING_CONFIG') {
+      res.status(200).json({
+        otpId,
+        otpSent: false,
+        deliveryStatus: 'PENDING_CONFIG',
+        provider: dispatch.provider,
+        whatsappConfigured: false,
+        verificationToken,
+        expiresAt,
+        cooldownSeconds: 60,
+        message:
+          'WhatsApp Business API credentials are not configured on the server yet, so a WhatsApp OTP cannot be sent automatically.',
+        missingEnvVars: cfg.whatsappMissingEnvVars,
+        requiredEnvVars: cfg.whatsappRequiredEnvVars,
+      });
+      return;
+    }
+
+    if (dispatch.status === 'FAILED') {
+      res.status(502).json({
+        otpId,
+        otpSent: false,
+        deliveryStatus: 'FAILED',
+        provider: dispatch.provider,
+        whatsappConfigured: true,
+        verificationToken,
+        error: `Unable to send WhatsApp OTP via ${dispatch.provider}: ${dispatch.detail}`,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      otpId,
+      otpSent: true,
+      deliveryStatus: dispatch.status,
+      provider: dispatch.provider,
+      whatsappConfigured: true,
+      verificationToken,
+      expiresAt,
+      cooldownSeconds: 60,
+      message: `A 6-digit WhatsApp verification OTP has been sent to +91 ${maskMobileNumber(normMobile)}. Valid for 5 minutes.`,
+    });
+  });
+
+  router.post('/auth/whatsapp/verify-otp', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const mobileRaw = String(body.mobileNumber || '').trim();
+    const otp = String(body.otp || '').trim();
+    const fullName = String(body.fullName || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const headerToken = req.headers['x-verification-token'];
+    const rawToken = body.verificationToken || (typeof headerToken === 'string' ? headerToken : '');
+
+    if (!isValidIndianMobile(mobileRaw)) {
+      res.status(400).json({ error: 'Valid 10-digit Indian mobile number is required.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ error: 'Please enter the 6-digit WhatsApp OTP.' });
+      return;
+    }
+
+    const session = getActiveAuthSession(rawToken);
+    if (!session) {
+      res.status(400).json({ error: 'Verification session expired or invalid. Please request a new WhatsApp OTP.' });
+      return;
+    }
+
+    const normMobile = normalizeMobileNumber(mobileRaw);
+    const otpRow = db
+      .prepare(
+        `SELECT * FROM citizen_otps
+         WHERE channel = 'WHATSAPP'
+           AND session_id = ?
+           AND mobile_number = ?
+           AND verified_at IS NULL
+           AND invalidated_at IS NULL
+           AND consumed_at IS NULL
+         ORDER BY otp_id DESC LIMIT 1`
+      )
+      .get(session.session_id, normMobile) as
+      | {
+          otp_id: number;
+          otp_hash: string;
+          attempts: number;
+          delivery_status: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (!otpRow) {
+      res.status(400).json({ error: 'No active WhatsApp OTP request found for this number. Please click Verify via WhatsApp.' });
+      return;
+    }
+    if (otpRow.delivery_status === 'PENDING_CONFIG' || otpRow.delivery_status === 'FAILED') {
+      res.status(400).json({
+        error: 'WhatsApp OTP delivery did not complete because WhatsApp credentials are not configured.',
+      });
+      return;
+    }
+    if (Date.parse(otpRow.expires_at) < Date.now()) {
+      res.status(400).json({ error: 'WhatsApp OTP has expired. Please request a new OTP.' });
+      return;
+    }
+    if (otpRow.attempts >= 5) {
+      res.status(429).json({ error: 'Maximum WhatsApp OTP attempts exceeded. Please request a new OTP.' });
+      return;
+    }
+
+    if (!verifyChannelOtpHash('WHATSAPP', session.session_id, normMobile, otp, otpRow.otp_hash)) {
+      const nextAttempts = otpRow.attempts + 1;
+      db.prepare('UPDATE citizen_otps SET attempts = ? WHERE otp_id = ?').run(nextAttempts, otpRow.otp_id);
+      const remaining = Math.max(0, 5 - nextAttempts);
+      res.status(401).json({
+        error:
+          remaining > 0
+            ? `Incorrect WhatsApp OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Incorrect WhatsApp OTP. Maximum attempts exceeded — please request a new OTP.',
+        remainingAttempts: remaining,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE citizen_otps SET verified_at = ?, consumed_at = ? WHERE otp_id = ?').run(
+      nowIso,
+      nowIso,
+      otpRow.otp_id
+    );
+
+    db.prepare(
+      `UPDATE complaint_auth_sessions
+       SET mobile_number = ?, whatsapp_verified = 1, mobile_verified_at = ?, updated_at = ?
+       WHERE session_id = ?`
+    ).run(normMobile, nowIso, nowIso, session.session_id);
+
+    // Find or create citizen profile linked to verified WhatsApp mobile
+    let citizenRow = db
+      .prepare(
+        `SELECT user_id, citizen_code, full_name, email, mobile_number
+         FROM users
+         WHERE role = 'CITIZEN' AND (mobile_number = ? OR REPLACE(REPLACE(mobile_number, ' ', ''), '-', '') LIKE ?)
+         ORDER BY user_id ASC LIMIT 1`
+      )
+      .get(normMobile, `%${normMobile}`) as
+      | {
+          user_id: number;
+          citizen_code: string | null;
+          full_name: string;
+          email: string;
+          mobile_number: string;
+        }
+      | undefined;
+
+    if (!citizenRow && email) {
+      citizenRow = db
+        .prepare(
+          `SELECT user_id, citizen_code, full_name, email, mobile_number
+           FROM users WHERE LOWER(email) = ? AND role = 'CITIZEN' LIMIT 1`
+        )
+        .get(email) as typeof citizenRow;
+    }
+
+    let userId: number;
+    let citizenCode: string;
+    let finalName: string;
+    let finalEmail: string;
+
+    if (citizenRow) {
+      userId = citizenRow.user_id;
+      citizenCode = citizenRow.citizen_code || generateCitizenCode(userId, nowIso);
+      finalName = fullName.length >= 2 ? fullName : citizenRow.full_name;
+      finalEmail = email || citizenRow.email;
+      db.prepare(
+        `UPDATE users
+         SET citizen_code = ?, full_name = ?, mobile_number = ?, mobile_verified = 1,
+             whatsapp_verified = 1, mobile_verified_at = ?
+         WHERE user_id = ?`
+      ).run(citizenCode, finalName, normMobile, nowIso, userId);
+    } else {
+      finalName = fullName.length >= 2 ? fullName : 'Verified Citizen';
+      finalEmail = email || `citizen.${normMobile}@gramseva.local`;
+      const ins = db
+        .prepare(
+          `INSERT INTO users (
+            full_name, email, mobile_number, password, role, mobile_verified,
+            whatsapp_verified, mobile_verified_at, created_at
+          ) VALUES (?, ?, ?, 'CITIZEN_OTP_VERIFIED', 'CITIZEN', 1, 1, ?, ?)`
+        )
+        .run(finalName, finalEmail, normMobile, nowIso, nowIso);
+      userId = Number(ins.lastInsertRowid);
+      citizenCode = generateCitizenCode(userId, nowIso);
+      db.prepare('UPDATE users SET citizen_code = ? WHERE user_id = ?').run(citizenCode, userId);
+    }
+
+    db.prepare('UPDATE complaint_auth_sessions SET user_id = ? WHERE session_id = ?').run(
+      userId,
+      session.session_id
+    );
+
+    const citizenToken = signCitizenToken({
+      userId,
+      citizenCode,
+      mobileNumber: normMobile,
+      fullName: finalName,
+      email: finalEmail,
+      role: 'CITIZEN',
+    });
+
+    const verificationToken = signVerificationSessionToken(session.session_id);
+    res.json({
+      verified: true,
+      mobileNumber: normMobile,
+      mobileNumberMasked: maskMobileNumber(normMobile),
+      mobileVerifiedAt: nowIso,
+      verificationToken,
+      token: citizenToken,
+      message: 'WhatsApp Number Verified ✓',
+      citizen: {
+        userId,
+        citizenCode,
+        fullName: finalName,
+        email: finalEmail,
+        mobileNumber: normMobile,
+        mobileNumberMasked: maskMobileNumber(normMobile),
+        mobileVerified: true,
+      },
+      session: {
+        emailVerified: session.email_verified === 1,
+        whatsappVerified: true,
+        emailVerifiedAt: session.email_verified_at,
+        mobileVerifiedAt: nowIso,
+      },
+    });
   });
 
   // --- Citizen Mobile OTP Verification & Session Endpoints ---
@@ -2418,9 +3122,38 @@ export function createApiRouter() {
         const imageHash = computeFileSha256(req.file?.path);
         const normMobile = normalizeMobileNumber(mobileNumber);
 
+        // Optional Email OTP + WhatsApp Mobile OTP verification state (not required to submit)
+        const headerVerifToken = req.headers['x-verification-token'];
+        const rawVerifToken =
+          asStr(body.verificationToken) ||
+          (typeof headerVerifToken === 'string' ? headerVerifToken.trim() : '');
+        const authSession = getActiveAuthSession(rawVerifToken);
+
+        const sessionEmailMatches =
+          authSession !== null &&
+          authSession.email_verified === 1 &&
+          Boolean(authSession.email) &&
+          String(authSession.email).trim().toLowerCase() === email;
+        const sessionWhatsappMatches =
+          authSession !== null &&
+          authSession.whatsapp_verified === 1 &&
+          Boolean(authSession.mobile_number) &&
+          normalizeMobileNumber(String(authSession.mobile_number)) === normMobile;
+
         let userId: number;
         let citizenCode: string;
-        let mobileVerified = false;
+        const emailVerified = Boolean(sessionEmailMatches);
+        const whatsappVerified = Boolean(sessionWhatsappMatches);
+        const mobileVerified = Boolean(
+          whatsappVerified ||
+            (req.citizen && normalizeMobileNumber(req.citizen.mobileNumber) === normMobile)
+        );
+        const emailVerifiedAt =
+          emailVerified && authSession?.email_verified_at ? authSession.email_verified_at : null;
+        const mobileVerifiedAt =
+          whatsappVerified && authSession?.mobile_verified_at
+            ? authSession.mobile_verified_at
+            : null;
 
         if (req.citizen) {
           // Authenticated citizen session token supplied
@@ -2434,17 +3167,31 @@ export function createApiRouter() {
           }
           userId = req.citizen.userId;
           citizenCode = req.citizen.citizenCode;
-          mobileVerified = true;
-          db.prepare('UPDATE users SET full_name = ?, email = ? WHERE user_id = ?').run(
+          db.prepare(
+            `UPDATE users
+             SET full_name = ?, email = ?, mobile_number = ?,
+                 mobile_verified = CASE WHEN ? = 1 THEN 1 ELSE mobile_verified END,
+                 email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
+                 email_verified_at = COALESCE(?, email_verified_at),
+                 whatsapp_verified = CASE WHEN ? = 1 THEN 1 ELSE whatsapp_verified END,
+                 mobile_verified_at = COALESCE(?, mobile_verified_at)
+             WHERE user_id = ?`
+          ).run(
             fullName,
             email,
+            normMobile,
+            mobileVerified ? 1 : 0,
+            emailVerified ? 1 : 0,
+            emailVerifiedAt,
+            whatsappVerified ? 1 : 0,
+            mobileVerifiedAt,
             userId
           );
         } else {
           const existingUser = db
             .prepare(
               `SELECT user_id, citizen_code, full_name, mobile_number, mobile_verified, role
-               FROM users WHERE email = ?`
+               FROM users WHERE LOWER(email) = ?`
             )
             .get(email) as
             | {
@@ -2465,34 +3212,49 @@ export function createApiRouter() {
               });
               return;
             }
-            // Prevent unauthorized submission under a verified citizen account using mismatched identity
-            if (
-              existingUser.mobile_verified === 1 &&
-              normalizeMobileNumber(existingUser.mobile_number) !== normMobile
-            ) {
-              cleanupUploadedFile();
-              res.status(403).json({
-                error:
-                  'This email is linked to a verified Citizen ID with a different mobile number. Please verify via OTP or use your own details.',
-              });
-              return;
-            }
             userId = existingUser.user_id;
             citizenCode = existingUser.citizen_code || generateCitizenCode(userId, nowIso);
-            mobileVerified = existingUser.mobile_verified === 1 && normalizeMobileNumber(existingUser.mobile_number) === normMobile;
-            db.prepare('UPDATE users SET citizen_code = ?, full_name = ?, mobile_number = ? WHERE user_id = ?').run(
+            db.prepare(
+              `UPDATE users
+               SET citizen_code = ?, full_name = ?, mobile_number = ?,
+                   mobile_verified = CASE WHEN ? = 1 THEN 1 ELSE mobile_verified END,
+                   email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
+                   email_verified_at = COALESCE(?, email_verified_at),
+                   whatsapp_verified = CASE WHEN ? = 1 THEN 1 ELSE whatsapp_verified END,
+                   mobile_verified_at = COALESCE(?, mobile_verified_at)
+               WHERE user_id = ?`
+            ).run(
               citizenCode,
               fullName,
-              mobileNumber,
+              normMobile,
+              mobileVerified ? 1 : 0,
+              emailVerified ? 1 : 0,
+              emailVerifiedAt,
+              whatsappVerified ? 1 : 0,
+              mobileVerifiedAt,
               userId
             );
           } else {
             const userInsert = db
               .prepare(
-                `INSERT INTO users (full_name, email, mobile_number, password, role, mobile_verified, created_at)
-                 VALUES (?, ?, ?, 'CITIZEN_NO_LOGIN', 'CITIZEN', 0, ?)`
+                `INSERT INTO users (
+                  full_name, email, mobile_number, password, role,
+                  mobile_verified, email_verified, email_verified_at,
+                  whatsapp_verified, mobile_verified_at, created_at
+                ) VALUES (?, ?, ?, ?, 'CITIZEN', ?, ?, ?, ?, ?, ?)`
               )
-              .run(fullName, email, mobileNumber, nowIso);
+              .run(
+                fullName,
+                email,
+                normMobile,
+                emailVerified || whatsappVerified ? 'CITIZEN_VERIFIED' : 'CITIZEN_UNVERIFIED',
+                mobileVerified ? 1 : 0,
+                emailVerified ? 1 : 0,
+                emailVerifiedAt,
+                whatsappVerified ? 1 : 0,
+                mobileVerifiedAt,
+                nowIso
+              );
             userId = Number(userInsert.lastInsertRowid);
             citizenCode = generateCitizenCode(userId, nowIso);
             db.prepare('UPDATE users SET citizen_code = ? WHERE user_id = ?').run(citizenCode, userId);
@@ -2581,8 +3343,9 @@ export function createApiRouter() {
             consent_status, tracking_expires_at, location_verified,
             last_location_updated_at, location_accuracy, location_source, district, state, pincode, country,
             image_path, image_hash, user_id, assigned_department, assigned_officer,
-            status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'Submitted', ?, ?)`
+            status, email_verified, email_verified_at, whatsapp_verified, mobile_verified_at,
+            submitted_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'Submitted', ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           complaintId,
           title,
@@ -2617,9 +3380,22 @@ export function createApiRouter() {
           imagePath,
           imageHash,
           userId,
+          emailVerified ? 1 : 0,
+          emailVerifiedAt,
+          whatsappVerified ? 1 : 0,
+          mobileVerifiedAt,
+          nowIso,
           nowIso,
           nowIso
         );
+
+        if (authSession) {
+          db.prepare(
+            `UPDATE complaint_auth_sessions
+             SET user_id = ?, complaint_id = ?, submitted_at = ?, consumed_at = ?, updated_at = ?
+             WHERE session_id = ?`
+          ).run(userId, complaintId, nowIso, nowIso, nowIso, authSession.session_id);
+        }
 
         db.prepare(
           `INSERT INTO complaint_gps_tracking (
@@ -2822,6 +3598,9 @@ export function createApiRouter() {
           citizenCode,
           status: 'Submitted',
           createdAt: nowIso,
+          submittedAt: nowIso,
+          emailVerified,
+          whatsappVerified,
           imagePath,
           locationData: {
             latitude,
@@ -3892,6 +4671,306 @@ export function createApiRouter() {
       res.json({ success: true });
     }
   );
+
+  // --- Meta WhatsApp Cloud API Webhook Verification & Delivery Status Callback ---
+
+  router.get('/webhooks/whatsapp', (req: Request, res: Response) => {
+    const mode = String(req.query['hub.mode'] || '').trim();
+    const token = String(req.query['hub.verify_token'] || '').trim();
+    const challenge = String(req.query['hub.challenge'] || '').trim();
+    const expectedToken = getEffectiveSetting('WHATSAPP_VERIFY_TOKEN');
+
+    if (
+      mode === 'subscribe' &&
+      expectedToken &&
+      token &&
+      safeCompareStrings(token, expectedToken)
+    ) {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+
+    res.status(403).json({ error: 'WhatsApp webhook verification failed.' });
+  });
+
+  router.post('/webhooks/whatsapp', (req: Request, res: Response) => {
+    try {
+      const payload = (req.body || {}) as {
+        entry?: Array<{
+          changes?: Array<{
+            value?: {
+              statuses?: Array<{
+                id?: string;
+                status?: string;
+                errors?: Array<{ title?: string; message?: string; code?: number }>;
+              }>;
+            };
+          }>;
+        }>;
+      };
+
+      const entries = Array.isArray(payload.entry) ? payload.entry : [];
+      for (const entry of entries) {
+        const changes = Array.isArray(entry.changes) ? entry.changes : [];
+        for (const change of changes) {
+          const statuses = Array.isArray(change.value?.statuses) ? change.value.statuses : [];
+          for (const st of statuses) {
+            const msgId = String(st.id || '').trim();
+            const rawStatus = String(st.status || '').trim().toLowerCase();
+            if (!msgId || !rawStatus) continue;
+
+            if (rawStatus === 'delivered' || rawStatus === 'read') {
+              db.prepare(
+                `UPDATE notifications
+                 SET delivery_status = 'DELIVERED',
+                     delivered_at = COALESCE(delivered_at, ?)
+                 WHERE channel = 'WHATSAPP' AND provider_response LIKE ?`
+              ).run(new Date().toISOString(), `%${msgId}%`);
+            } else if (rawStatus === 'failed') {
+              const reason =
+                st.errors?.[0]?.message ||
+                st.errors?.[0]?.title ||
+                'Meta WhatsApp delivery failure reported via webhook';
+              db.prepare(
+                `UPDATE notifications
+                 SET delivery_status = 'FAILED',
+                     provider_response = ?
+                 WHERE channel = 'WHATSAPP' AND provider_response LIKE ?`
+              ).run(`Meta Webhook Failed: ${String(reason).slice(0, 220)}`, `%${msgId}%`);
+            }
+          }
+        }
+      }
+    } catch {
+      // Acknowledge webhook cleanly even on partial payloads
+    }
+
+    res.status(200).json({ received: true });
+  });
+
+  // --- Admin OTP & Notification Configuration, Health Check, Test Send & Delivery Logs ---
+
+  router.get('/admin/otp-config', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const verifyLive = req.query.verify === '1' || req.query.verify === 'true';
+    const snapshot = await getDetailedOtpConfigSnapshot(verifyLive);
+    res.json(snapshot);
+  });
+
+  router.put('/admin/otp-config', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const adminActor = req.admin?.email || req.admin?.fullName || 'Administrator';
+    try {
+      const result = saveProviderSettings(body, adminActor);
+      const snapshot = await getDetailedOtpConfigSnapshot(true);
+      res.json({
+        message: 'OTP and notification settings saved on server and verified.',
+        updatedKeys: result.updatedKeys,
+        clearedKeys: result.clearedKeys,
+        config: snapshot,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid provider configuration values.',
+      });
+    }
+  });
+
+  router.post('/admin/otp-config/verify', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const snapshot = await getDetailedOtpConfigSnapshot(true);
+    res.json(snapshot);
+  });
+
+  router.post('/admin/otp-config/test-email', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const targetEmail = String(body.email || '').trim().toLowerCase();
+    if (!isValidEmailAddress(targetEmail)) {
+      res.status(400).json({ error: 'Please enter a valid recipient email address for the test.' });
+      return;
+    }
+
+    const cfg = getNotificationConfigStatus();
+    if (!cfg.emailConfigured) {
+      res.status(400).json({
+        error: `Email service is not configured yet. Missing: ${
+          cfg.emailMissingEnvVars.join(', ') || 'BREVO_SMTP_USER, BREVO_SMTP_KEY, BREVO_FROM_EMAIL'
+        }`,
+        missingEnvVars: cfg.emailMissingEnvVars,
+      });
+      return;
+    }
+
+    const testSubject = 'Gram Seva – SMTP Email Delivery Test';
+    const testText = [
+      'Hello,',
+      '',
+      'This is a live configuration verification email triggered from the Gram Seva Admin Dashboard.',
+      `Timestamp: ${new Date().toISOString()}`,
+      '',
+      'Gram Seva Team.',
+    ].join('\n');
+    const testHtml = `<p>Hello,</p><p>This is a live configuration verification email triggered from the <strong>Gram Seva Admin Dashboard</strong>.</p><p>Timestamp: <code>${new Date().toISOString()}</code></p><p><strong>Gram Seva Team.</strong></p>`;
+
+    const dispatch = await dispatchEmailViaProvider(targetEmail, testSubject, testText, testHtml);
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO notifications (
+        complaint_id, recipient_role, notification_type, channel, recipient, subject,
+        message, delivery_status, provider, provider_response, retry_count, created_at, delivered_at, read_status
+      ) VALUES (NULL, 'ADMIN', 'ADMIN_TEST_EMAIL', 'EMAIL', ?, ?, ?, ?, ?, ?, 0, ?, ?, 1)`
+    ).run(
+      targetEmail,
+      testSubject,
+      testText,
+      dispatch.status,
+      dispatch.provider,
+      dispatch.detail,
+      nowIso,
+      dispatch.status === 'SENT' ? nowIso : null
+    );
+
+    if (dispatch.status !== 'SENT') {
+      res.status(502).json({
+        success: false,
+        deliveryStatus: dispatch.status,
+        provider: dispatch.provider,
+        detail: dispatch.detail,
+        error: `Email delivery test failed via ${dispatch.provider}: ${dispatch.detail}`,
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      deliveryStatus: dispatch.status,
+      provider: dispatch.provider,
+      detail: dispatch.detail,
+      message: `Test email accepted by ${dispatch.provider} for ${targetEmail}.`,
+    });
+  });
+
+  router.post('/admin/otp-config/test-whatsapp', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const mobileRaw = String(body.mobileNumber || '').trim();
+    if (!isValidIndianMobile(mobileRaw)) {
+      res.status(400).json({
+        error: 'Please enter a valid 10-digit Indian mobile number (starting with 6–9) for the WhatsApp test.',
+      });
+      return;
+    }
+
+    const cfg = getNotificationConfigStatus();
+    if (!cfg.whatsappConfigured) {
+      res.status(400).json({
+        error: `Meta WhatsApp Cloud API is not configured yet. Missing: ${
+          cfg.whatsappMissingEnvVars.join(', ') || 'WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID'
+        }`,
+        missingEnvVars: cfg.whatsappMissingEnvVars,
+      });
+      return;
+    }
+
+    const normMobile = normalizeMobileNumber(mobileRaw);
+    const sampleOtp = generateOtpCode();
+    const testMessage = buildWhatsAppOtpMessage(sampleOtp);
+    const dispatch = await dispatchWhatsAppViaProvider(normMobile, testMessage, {
+      kind: 'OTP',
+      otpCode: sampleOtp,
+    });
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO notifications (
+        complaint_id, recipient_role, notification_type, channel, recipient, subject,
+        message, delivery_status, provider, provider_response, retry_count, created_at, delivered_at, read_status
+      ) VALUES (NULL, 'ADMIN', 'ADMIN_TEST_WHATSAPP', 'WHATSAPP', ?, ?, ?, ?, ?, ?, 0, ?, ?, 1)`
+    ).run(
+      `+91${normMobile}`,
+      'Gram Seva – WhatsApp Delivery Test',
+      'Admin dashboard live WhatsApp OTP delivery test',
+      dispatch.status,
+      dispatch.provider,
+      dispatch.detail,
+      nowIso,
+      dispatch.status === 'SENT' ? nowIso : null
+    );
+
+    if (dispatch.status !== 'SENT') {
+      res.status(502).json({
+        success: false,
+        deliveryStatus: dispatch.status,
+        provider: dispatch.provider,
+        detail: dispatch.detail,
+        error: `WhatsApp delivery test failed via ${dispatch.provider}: ${dispatch.detail}`,
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      deliveryStatus: dispatch.status,
+      provider: dispatch.provider,
+      detail: dispatch.detail,
+      message: `Test WhatsApp OTP message accepted by ${dispatch.provider} for +91 ${maskMobileNumber(normMobile)}.`,
+    });
+  });
+
+  router.get('/admin/notification-logs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const channel = String(req.query.channel || '').trim().toUpperCase();
+    const status = String(req.query.status || '').trim().toUpperCase();
+    const search = String(req.query.search || '').trim();
+
+    const conditions: string[] = [];
+    const params: string[] = [];
+
+    if (channel && channel !== 'ALL') {
+      conditions.push('channel = ?');
+      params.push(channel);
+    }
+    if (status && status !== 'ALL') {
+      conditions.push('delivery_status = ?');
+      params.push(status);
+    }
+    if (search) {
+      conditions.push(
+        '(UPPER(COALESCE(complaint_id, \'\')) LIKE ? OR LOWER(COALESCE(recipient, \'\')) LIKE ? OR LOWER(COALESCE(provider_response, \'\')) LIKE ?)'
+      );
+      params.push(`%${search.toUpperCase()}%`, `%${search.toLowerCase()}%`, `%${search.toLowerCase()}%`);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT notification_id, citizen_code, complaint_id, recipient_role, notification_type,
+                channel, recipient, subject, message, delivery_status, provider, provider_response,
+                retry_count, created_at, delivered_at, read_status
+         FROM notifications
+         ${where}
+         ORDER BY created_at DESC, notification_id DESC
+         LIMIT 100`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    res.json({
+      logs: rows.map((r) => ({
+        notificationId: Number(r.notification_id),
+        citizenCode: (r.citizen_code as string | null) ?? null,
+        complaintId: (r.complaint_id as string | null) ?? null,
+        recipientRole: String(r.recipient_role),
+        notificationType: String(r.notification_type),
+        channel: String(r.channel),
+        recipient: String(r.recipient),
+        subject: (r.subject as string | null) ?? null,
+        message: String(r.message),
+        deliveryStatus: String(r.delivery_status),
+        provider: String(r.provider || 'NONE'),
+        providerResponse: (r.provider_response as string | null) ?? null,
+        retryCount: Number(r.retry_count || 0),
+        createdAt: String(r.created_at),
+        deliveredAt: (r.delivered_at as string | null) ?? null,
+        readStatus: Number(r.read_status) === 1,
+      })),
+    });
+  });
 
   router.delete('/admin/complaints/:complaintId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.complaintId || '').trim();

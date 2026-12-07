@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter, UPLOADS_DIR } from './server/routes.ts';
+import { verifyAllOtpProvidersOnStartup } from './server/notificationService.ts';
 import { initAdminWebSocketServer } from './server/wsHub.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -143,6 +144,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Gram Seva server listening on http://0.0.0.0:${PORT}`);
+    void verifyAllOtpProvidersOnStartup();
   });
 }
 

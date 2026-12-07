@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AdminCharts } from '../components/AdminCharts';
 import { AdminGpsTrackingSection } from '../components/AdminGpsTrackingSection';
+import { AdminOtpConfigSection } from '../components/AdminOtpConfigSection';
 import { AdminVerificationPanel } from '../components/AdminVerificationPanel';
 import { PriorityText, StatusIndicator } from '../components/StatusIndicator';
 import { useAdminAuth } from '../context/AuthContext';
@@ -85,7 +86,7 @@ export function AdminDashboardPage() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeSection, setActiveSection] = useState<
-    'all' | 'analytics' | 'complaints' | 'verification'
+    'all' | 'analytics' | 'complaints' | 'verification' | 'otpConfig'
   >('all');
 
   // Filters
@@ -666,6 +667,7 @@ export function AdminDashboardPage() {
             { id: 'analytics', label: t('admin.tabs.mapAnalytics'), icon: MapPin },
             { id: 'verification', label: t('admin.tabs.verification'), icon: ShieldAlert },
             { id: 'complaints', label: t('admin.tabs.complaints'), icon: Search },
+            { id: 'otpConfig', label: t('admin.tabs.otpConfig'), icon: KeyRound },
           ] as const
         ).map((tab) => {
           const active = activeSection === tab.id;
@@ -694,6 +696,9 @@ export function AdminDashboardPage() {
           );
         })}
       </div>
+
+      {/* OTP & Notification Configuration Section */}
+      {activeSection === 'otpConfig' && <AdminOtpConfigSection token={token} />}
 
       {/* Analytics Charts */}
       {(activeSection === 'all' || activeSection === 'analytics') && stats && (
@@ -923,6 +928,18 @@ export function AdminDashboardPage() {
                         </span>
                         <span
                           className={`inline-flex items-center px-1.5 py-0.5 rounded border w-fit ${
+                            item.notificationStatuses?.whatsappStatus === 'DELIVERED' ||
+                            item.notificationStatuses?.whatsappStatus === 'SENT'
+                              ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
+                              : item.notificationStatuses?.whatsappStatus === 'FAILED'
+                                ? 'border-[#D9534F]/40 bg-[#D9534F]/10 text-[#B93D3A] dark:text-[#FCA5A5]'
+                                : 'border-[#E5A12C]/40 bg-[#E5A12C]/10 text-[#9A6700] dark:text-[#FBBF24]'
+                          }`}
+                        >
+                          W: {item.notificationStatuses?.whatsappStatus || 'PENDING'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border w-fit ${
                             item.notificationStatuses?.smsStatus === 'DELIVERED' ||
                             item.notificationStatuses?.smsStatus === 'SENT'
                               ? 'border-[#269B65]/40 bg-[#269B65]/10 text-[#1D7D50] dark:text-[#34D399]'
@@ -1059,7 +1076,7 @@ export function AdminDashboardPage() {
                   </span>
                 </div>
                 {inspectTarget.notificationStatuses && (
-                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#DCE5EC] dark:border-[#283A4B]">
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#DCE5EC] dark:border-[#283A4B]">
                     <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 flex items-center justify-between gap-2">
                       <span className="text-[#526170] dark:text-[#94A3B8]">
                         {t('admin.modal.emailNotification')}
@@ -1076,6 +1093,24 @@ export function AdminDashboardPage() {
                       >
                         {inspectTarget.notificationStatuses.emailStatus} (
                         {inspectTarget.notificationStatuses.emailProvider})
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[#526170] dark:text-[#94A3B8]">
+                        {t('admin.modal.whatsappNotification')}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          inspectTarget.notificationStatuses.whatsappStatus === 'DELIVERED' ||
+                          inspectTarget.notificationStatuses.whatsappStatus === 'SENT'
+                            ? 'text-[#1D7D50] dark:text-[#34D399]'
+                            : inspectTarget.notificationStatuses.whatsappStatus === 'FAILED'
+                              ? 'text-[#B93D3A] dark:text-[#FCA5A5]'
+                              : 'text-[#9A6700] dark:text-[#FBBF24]'
+                        }`}
+                      >
+                        {inspectTarget.notificationStatuses.whatsappStatus || 'PENDING'} (
+                        {inspectTarget.notificationStatuses.whatsappProvider || 'NONE'})
                       </span>
                     </div>
                     <div className="rounded-lg bg-white dark:bg-[#162330] border border-[#DCE5EC] dark:border-[#283A4B] px-3 py-2 flex items-center justify-between gap-2">
