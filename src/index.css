@@ -1,8 +1,9 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Noto Sans", "Noto Sans Kannada", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Tamil", "Noto Sans Malayalam", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans", "Noto Sans Kannada", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Tamil", "Noto Sans Malayalam", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --color-navy: #173B57;
@@ -26,15 +27,30 @@
     scroll-behavior: smooth;
   }
 
+  html.dark {
+    color: #CBD5E1;
+    background-color: #0F1A24;
+    color-scheme: dark;
+  }
+
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
     color: var(--color-navy-dark);
+  }
+
+  html.dark h1,
+  html.dark h2,
+  html.dark h3,
+  html.dark h4,
+  html.dark .font-display {
+    color: #F1F5F9;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 }
+
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
