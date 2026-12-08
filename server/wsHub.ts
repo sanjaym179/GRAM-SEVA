@@ -63,6 +63,8 @@ export function initAdminWebSocketServer(httpServer: HttpServer): void {
       citizenWss.handleUpgrade(request, socket, head, (ws) => {
         citizenWss.emit('connection', ws, request);
       });
+    } else {
+      socket.destroy();
     }
   });
 
