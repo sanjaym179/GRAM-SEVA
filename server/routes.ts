@@ -125,14 +125,7 @@ function getServerGoogleMapsKeyCandidates(): string[] {
 }
 
 function getSafeRequestReferer(req: Request): string | null {
-  const host = req.get('host');
-  const inferredHostUrl = host ? `${req.protocol || 'https'}://${host}/` : '';
-  const raw =
-    req.get('referer') ||
-    req.get('origin') ||
-    process.env.RENDER_EXTERNAL_URL ||
-    process.env.APP_URL ||
-    inferredHostUrl;
+  const raw = req.get('referer') || req.get('origin') || process.env.APP_URL || '';
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
@@ -912,7 +905,6 @@ export function createApiRouter() {
   });
 
   router.get('/maps/config', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
     res.json({
       apiKey: normalizeMapsApiKey(process.env.VITE_GOOGLE_MAPS_API_KEY),
     });
@@ -975,10 +967,6 @@ export function createApiRouter() {
             res.json(payload);
             return;
           }
-        } else if (!gRes.ok) {
-          console.warn(
-            `Google reverse geocode failed with HTTP ${gRes.status} (referer=${requestReferer || 'none'})`
-          );
         }
       } catch {
         // Try next valid key candidate or return coordinate fallback

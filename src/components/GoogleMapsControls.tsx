@@ -623,18 +623,18 @@ export function MapCameraSync({
   zoom = 16,
 }: {
   mapId?: string;
-  center: { lat: number; lng: number; seq?: number } | null;
+  center: { lat: number; lng: number } | null;
   zoom?: number;
 }) {
   const map = useMap(mapId);
 
   useEffect(() => {
     if (!map || !center) return;
-    map.panTo({ lat: center.lat, lng: center.lng });
+    map.panTo(center);
     if ((map.getZoom() ?? 10) < zoom - 1) {
       map.setZoom(zoom);
     }
-  }, [map, center?.lat, center?.lng, center?.seq, zoom]);
+  }, [map, center?.lat, center?.lng, zoom]);
 
   return null;
 }

@@ -661,7 +661,38 @@ interface MetaPhoneVerificationResponse {
   display_phone_number?: string;
   verified_name?: string;
   quality_rating?: string;
-  error?: { message?: string; type?: string; code?: number };
+  error?: { message?: string; type?: string; code?: number; error_subcode?: number };
+}
+
+function isMetaTokenAuthError(
+  httpStatus: number,
+  errObj?: { message?: string; code?: number; error_subcode?: number },
+  rawText?: string
+): boolean {
+  if (httpStatus === 401 || errObj?.code === 190 || errObj?.error_subcode === 463) {
+    return true;
+  }
+  const combined = `${errObj?.message || ''} ${rawText || ''}`.toLowerCase();
+  return (
+    combined.includes('session has expired') ||
+    combined.includes('error validating access token') ||
+    combined.includes('invalid oauth access token')
+  );
+}
+
+function formatMetaApiFailureDetail(
+  httpStatus: number,
+  errObj?: { message?: string; code?: number; error_subcode?: number },
+  rawText?: string,
+  context: 'verification' | 'send' = 'verification'
+): string {
+  if (isMetaTokenAuthError(httpStatus, errObj, rawText)) {
+    return 'Meta WhatsApp access token has expired or is invalid. Generate a permanent System User token in Meta Business Manager and update WHATSAPP_ACCESS_TOKEN in Admin Notification Settings or Secrets.';
+  }
+  const errDetail = errObj?.message || (rawText ? rawText.slice(0, 180) : 'Unknown response');
+  return context === 'verification'
+    ? `Meta Graph API verification failed (HTTP ${httpStatus}): ${errDetail}`
+    : `Meta WhatsApp Cloud API HTTP ${httpStatus}: ${errDetail}`;
 }
 
 export async function verifyEmailConnectionHealth(verifyLive = false): Promise<ChannelHealthResult> {
@@ -991,13 +1022,15 @@ export async function verifyWhatsAppConnectionHealth(verifyLive = false): Promis
     }
 
     if (!res.ok || !parsed?.id) {
-      const errDetail = parsed?.error?.message || text.slice(0, 180);
       const failed: ChannelHealthResult = {
         status: 'CONNECTION_FAILED',
         provider: 'META_CLOUD',
-        detail: `Meta Graph API verification failed (HTTP ${res.status}): ${errDetail}`,
+        detail: formatMetaApiFailureDetail(res.status, parsed?.error, text, 'verification'),
         missingEnvVars: [],
         checkedAt: nowIso,
+        meta: isMetaTokenAuthError(res.status, parsed?.error, text)
+          ? { tokenExpired: true }
+          : undefined,
       };
       cachedWhatsAppHealth = failed;
       return failed;
@@ -1091,16 +1124,23 @@ export async function verifyAllOtpProvidersOnStartup(): Promise<void> {
       verifyEmailConnectionHealth(true),
       verifyWhatsAppConnectionHealth(true),
     ]);
-    console.log(
-      `[OTP Startup Check] Email (${emailHealth.provider}): ${emailHealth.status} — ${emailHealth.detail}`
-    );
-    console.log(
-      `[OTP Startup Check] WhatsApp (${whatsappHealth.provider}): ${whatsappHealth.status} — ${whatsappHealth.detail}`
-    );
+
+    const formatStartupLine = (channel: string, health: ChannelHealthResult): string => {
+      if (health.status === 'CONNECTION_FAILED') {
+        if (health.meta?.tokenExpired) {
+          return `[OTP Startup Check] ${channel} (${health.provider}): token refresh required — update WHATSAPP_ACCESS_TOKEN in Admin Notification Settings or Secrets.`;
+        }
+        return `[OTP Startup Check] ${channel} (${health.provider}): attention needed — check credentials in Admin Notification Settings.`;
+      }
+      return `[OTP Startup Check] ${channel} (${health.provider}): ${health.status} — ${health.detail}`;
+    };
+
+    console.log(formatStartupLine('Email', emailHealth));
+    console.log(formatStartupLine('WhatsApp', whatsappHealth));
   } catch (err) {
     console.warn(
-      '[OTP Startup Check] Unexpected error while checking providers:',
-      err instanceof Error ? err.message : 'Unknown error'
+      '[OTP Startup Check] Provider check skipped:',
+      err instanceof Error ? err.message : 'Unexpected condition'
     );
   }
 }
@@ -1592,11 +1632,15 @@ export async function dispatchWhatsAppViaProvider(
         }
 
         if (!attempt.res.ok) {
-          const msg = attempt.parsed?.error?.message || attempt.text.slice(0, 200);
           return {
             status: 'FAILED',
             provider: 'META_CLOUD',
-            detail: `Meta WhatsApp Cloud API HTTP ${attempt.res.status}: ${msg}`,
+            detail: formatMetaApiFailureDetail(
+              attempt.res.status,
+              attempt.parsed?.error,
+              attempt.text,
+              'send'
+            ),
             retryable: attempt.res.status >= 500 || attempt.res.status === 429,
           };
         }
@@ -1633,11 +1677,15 @@ export async function dispatchWhatsAppViaProvider(
         });
 
         if (!attempt.res.ok) {
-          const msg = attempt.parsed?.error?.message || attempt.text.slice(0, 200);
           return {
             status: 'FAILED',
             provider: 'META_CLOUD',
-            detail: `Meta WhatsApp Cloud API HTTP ${attempt.res.status}: ${msg}`,
+            detail: formatMetaApiFailureDetail(
+              attempt.res.status,
+              attempt.parsed?.error,
+              attempt.text,
+              'send'
+            ),
             retryable: attempt.res.status >= 500 || attempt.res.status === 429,
           };
         }
@@ -1664,11 +1712,15 @@ export async function dispatchWhatsAppViaProvider(
       });
 
       if (!textAttempt.res.ok) {
-        const msg = textAttempt.parsed?.error?.message || textAttempt.text.slice(0, 200);
         return {
           status: 'FAILED',
           provider: 'META_CLOUD',
-          detail: `Meta WhatsApp Cloud API HTTP ${textAttempt.res.status}: ${msg}`,
+          detail: formatMetaApiFailureDetail(
+            textAttempt.res.status,
+            textAttempt.parsed?.error,
+            textAttempt.text,
+            'send'
+          ),
           retryable: textAttempt.res.status >= 500 || textAttempt.res.status === 429,
         };
       }

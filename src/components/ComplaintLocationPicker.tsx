@@ -128,7 +128,7 @@ export function ComplaintLocationPicker({
   const [trackingBanner, setTrackingBanner] = useState<'active' | 'paused' | 'stopped' | null>(null);
   const [showMap, setShowMap] = useState(true);
   const [mapType, setMapType] = useState<GoogleMapTypeId>('roadmap');
-  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number; seq?: number } | null>(null);
+  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number } | null>(null);
   const [verifyingLocation, setVerifyingLocation] = useState(false);
   const [geocodeOfflineNotice, setGeocodeOfflineNotice] = useState(false);
   const [coordsCopied, setCoordsCopied] = useState(false);
@@ -202,7 +202,7 @@ export function ComplaintLocationPicker({
       const targetLng = shouldKeepManualPin ? curr.longitude! : roundedLng;
       const nextSource: LocationSource = shouldKeepManualPin ? 'MANUAL' : source;
 
-      setCameraFocus({ lat: targetLat, lng: targetLng, seq: Date.now() });
+      setCameraFocus({ lat: targetLat, lng: targetLng });
 
       const optimistic: GpsLocationState = {
         ...curr,
@@ -294,7 +294,7 @@ export function ComplaintLocationPicker({
     const nowIso = new Date().toISOString();
     setShowMap(true);
     setGeocodeOfflineNotice(false);
-    setCameraFocus({ lat: place.latitude, lng: place.longitude, seq: Date.now() });
+    setCameraFocus({ lat: place.latitude, lng: place.longitude });
     lastGeocodeRef.current = { lat: place.latitude, lng: place.longitude, time: Date.now() };
     onChange({
       ...latestValueRef.current,
@@ -532,9 +532,9 @@ export function ComplaintLocationPicker({
 
   const handleRecenterToDevice = () => {
     if (value.deviceLatitude !== null && value.deviceLongitude !== null) {
-      setCameraFocus({ lat: value.deviceLatitude, lng: value.deviceLongitude, seq: Date.now() });
+      setCameraFocus({ lat: value.deviceLatitude, lng: value.deviceLongitude });
     } else if (value.latitude !== null && value.longitude !== null) {
-      setCameraFocus({ lat: value.latitude, lng: value.longitude, seq: Date.now() });
+      setCameraFocus({ lat: value.latitude, lng: value.longitude });
     } else {
       handleDetectGps(false);
     }

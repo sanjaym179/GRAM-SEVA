@@ -128,7 +128,7 @@ function AdminMapViewportSync({
       return;
     }
 
-    if (typeof google !== 'undefined' && google.maps?.LatLngBounds) {
+    if (typeof google !== 'undefined') {
       const bounds = new google.maps.LatLngBounds();
       for (const pt of fitPoints) {
         bounds.extend(pt);

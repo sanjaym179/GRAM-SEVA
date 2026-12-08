@@ -143,7 +143,7 @@ export function CitizenLiveTrackingCard({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [mapType, setMapType] = useState<GoogleMapTypeId>('roadmap');
-  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number; seq?: number } | null>(null);
+  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number } | null>(null);
   const [coordsCopied, setCoordsCopied] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState(false);
 
@@ -457,7 +457,7 @@ export function CitizenLiveTrackingCard({
         const ts = new Date(pos.timestamp || Date.now()).toISOString();
 
         setLiveCoords({ lat, lng, acc, ts });
-        setCameraFocus({ lat, lng, seq: Date.now() });
+        setCameraFocus({ lat, lng });
         setGpsStatus('active');
         void syncPositionToServer(lat, lng, acc, ts, lastBackendSyncRef.current === null);
       },
@@ -505,7 +505,7 @@ export function CitizenLiveTrackingCard({
             : null;
         const ts = new Date(pos.timestamp || Date.now()).toISOString();
         setLiveCoords({ lat, lng, acc, ts });
-        setCameraFocus({ lat, lng, seq: Date.now() });
+        setCameraFocus({ lat, lng });
         setTrackingState('ACTIVE');
         setGpsStatus('active');
         void syncPositionToServer(lat, lng, acc, ts, true);
@@ -889,8 +889,8 @@ export function CitizenLiveTrackingCard({
                   mapId={LIVE_MAP_ID}
                   recenterTarget={livePos || submittedPos}
                   onLocateClick={() => {
-                    if (livePos) setCameraFocus({ ...livePos, seq: Date.now() });
-                    else if (submittedPos) setCameraFocus({ ...submittedPos, seq: Date.now() });
+                    if (livePos) setCameraFocus({ ...livePos });
+                    else if (submittedPos) setCameraFocus({ ...submittedPos });
                   }}
                 />
               </div>
