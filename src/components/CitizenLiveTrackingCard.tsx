@@ -29,14 +29,14 @@ import {
 } from '../services/api';
 import type { ComplaintSummary, TrackingStatus } from '../types/complaint';
 import {
+  GoogleMapsStatusPanel,
   MapCameraSync,
   MapCircleOverlay,
   MapOverlayControls,
   MapTypeSelector,
   type GoogleMapTypeId,
-  useGoogleMapsAvailable,
+  useGoogleMapsState,
 } from './GoogleMapsControls';
-import { LeafletLiveTrackingMap } from './LeafletOsmMaps';
 
 const PENDING_OFFLINE_KEY = 'gramseva_pending_live_gps';
 const LIVE_MAP_ID = 'citizen-live-tracking-map';
@@ -94,7 +94,7 @@ export function CitizenLiveTrackingCard({
 }: CitizenLiveTrackingCardProps) {
   const { t } = useTranslation();
   const { formatDate } = useLanguage();
-  const googleMapsAvailable = useGoogleMapsAvailable();
+  const googleMaps = useGoogleMapsState();
 
   const initialStatus: TrackingStatus =
     complaint.trackingStatus === 'ACTIVE' || complaint.trackingEnabled
@@ -143,7 +143,7 @@ export function CitizenLiveTrackingCard({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [mapType, setMapType] = useState<GoogleMapTypeId>('roadmap');
-  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number } | null>(null);
+  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number; seq?: number } | null>(null);
   const [coordsCopied, setCoordsCopied] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState(false);
 
@@ -457,7 +457,7 @@ export function CitizenLiveTrackingCard({
         const ts = new Date(pos.timestamp || Date.now()).toISOString();
 
         setLiveCoords({ lat, lng, acc, ts });
-        setCameraFocus({ lat, lng });
+        setCameraFocus({ lat, lng, seq: Date.now() });
         setGpsStatus('active');
         void syncPositionToServer(lat, lng, acc, ts, lastBackendSyncRef.current === null);
       },
@@ -505,7 +505,7 @@ export function CitizenLiveTrackingCard({
             : null;
         const ts = new Date(pos.timestamp || Date.now()).toISOString();
         setLiveCoords({ lat, lng, acc, ts });
-        setCameraFocus({ lat, lng });
+        setCameraFocus({ lat, lng, seq: Date.now() });
         setTrackingState('ACTIVE');
         setGpsStatus('active');
         void syncPositionToServer(lat, lng, acc, ts, true);
@@ -833,18 +833,12 @@ export function CitizenLiveTrackingCard({
 
       {shouldShowMap && (
         <div className="space-y-2.5">
-          {!googleMapsAvailable ? (
-            <LeafletLiveTrackingMap
-              submittedPos={submittedPos}
-              livePos={livePos}
-              accuracyMeters={liveCoords?.acc ?? null}
-              cameraFocus={cameraFocus}
-              mapType={mapType}
-              onMapTypeChange={setMapType}
-              onRecenter={() => {
-                if (livePos) setCameraFocus({ ...livePos });
-                else if (submittedPos) setCameraFocus({ ...submittedPos });
-              }}
+          {googleMaps.status !== 'ready' ? (
+            <GoogleMapsStatusPanel
+              status={googleMaps.status}
+              errorReason={googleMaps.errorReason}
+              onRetry={googleMaps.retry}
+              className="w-full h-60 sm:h-72"
             />
           ) : (
             <div className="relative w-full h-60 sm:h-72 rounded-lg overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D]">
@@ -895,8 +889,8 @@ export function CitizenLiveTrackingCard({
                   mapId={LIVE_MAP_ID}
                   recenterTarget={livePos || submittedPos}
                   onLocateClick={() => {
-                    if (livePos) setCameraFocus({ ...livePos });
-                    else if (submittedPos) setCameraFocus({ ...submittedPos });
+                    if (livePos) setCameraFocus({ ...livePos, seq: Date.now() });
+                    else if (submittedPos) setCameraFocus({ ...submittedPos, seq: Date.now() });
                   }}
                 />
               </div>

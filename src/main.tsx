@@ -15,8 +15,12 @@ if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   };
 
+  const dispatchAuthFailure = (reason: string) => {
+    window.dispatchEvent(new CustomEvent('gmp-auth-error', { detail: { reason } }));
+  };
+
   window.gm_authFailure = () => {
-    dispatchQuotaExceeded();
+    dispatchAuthFailure('gm_authFailure');
   };
 
   const originalConsoleError = console.error.bind(console);
@@ -25,6 +29,17 @@ if (typeof window !== 'undefined') {
       const joined = args.map((arg) => (typeof arg === 'string' ? arg : String(arg))).join(' ');
       if (joined.includes('OverQuotaMapError') || joined.includes('QuotaExceededError')) {
         dispatchQuotaExceeded();
+      } else if (
+        joined.includes('RefererNotAllowedMapError') ||
+        joined.includes('InvalidKeyMapError') ||
+        joined.includes('ApiNotActivatedMapError') ||
+        joined.includes('BillingNotEnabledMapError') ||
+        joined.includes('ApiProjectMapError')
+      ) {
+        const match = joined.match(
+          /(RefererNotAllowedMapError|InvalidKeyMapError|ApiNotActivatedMapError|BillingNotEnabledMapError|ApiProjectMapError)/
+        );
+        dispatchAuthFailure(match ? match[1] : 'AUTH_FAILURE');
       }
     } catch {
       // Ignore error formatting failures

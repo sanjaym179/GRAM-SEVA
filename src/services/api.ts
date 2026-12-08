@@ -16,7 +16,36 @@ import type {
   VerificationSummary,
 } from '../types/complaint';
 
-export const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+export function normalizePublicGoogleMapsKey(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length < 15) return '';
+  const upper = trimmed.toUpperCase();
+  if (
+    upper.includes('YOUR_') ||
+    upper.includes('MY_') ||
+    upper.includes('PLACEHOLDER') ||
+    upper === 'UNDEFINED' ||
+    upper === 'NULL'
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+export const GOOGLE_MAPS_API_KEY = normalizePublicGoogleMapsKey(
+  import.meta.env.VITE_GOOGLE_MAPS_API_KEY
+);
+
+export async function fetchClientMapsConfig(): Promise<{ apiKey: string }> {
+  try {
+    const res = await fetch('/api/maps/config');
+    if (!res.ok) return { apiKey: '' };
+    const data = (await res.json()) as { apiKey?: string };
+    return { apiKey: normalizePublicGoogleMapsKey(data.apiKey) };
+  } catch {
+    return { apiKey: '' };
+  }
+}
 
 export function buildGoogleMapsViewUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;

@@ -48,12 +48,12 @@ import {
   type LocationAnalytics,
 } from '../types/complaint';
 import {
+  GoogleMapsStatusPanel,
   MapOverlayControls,
   MapTypeSelector,
   type GoogleMapTypeId,
-  useGoogleMapsAvailable,
+  useGoogleMapsState,
 } from './GoogleMapsControls';
-import { LeafletAdminTrackingMap } from './LeafletOsmMaps';
 import { StatusIndicator } from './StatusIndicator';
 
 const ADMIN_MAP_ID = 'admin-gps-tracking-map';
@@ -128,7 +128,7 @@ function AdminMapViewportSync({
       return;
     }
 
-    if (typeof google !== 'undefined') {
+    if (typeof google !== 'undefined' && google.maps?.LatLngBounds) {
       const bounds = new google.maps.LatLngBounds();
       for (const pt of fitPoints) {
         bounds.extend(pt);
@@ -172,7 +172,7 @@ export function AdminGpsTrackingSection({
   onComplaintMutated,
 }: AdminGpsTrackingSectionProps) {
   const { t } = useTranslation();
-  const googleMapsAvailable = useGoogleMapsAvailable();
+  const googleMaps = useGoogleMapsState();
   const {
     translateCategory,
     translatePriority,
@@ -751,59 +751,17 @@ export function AdminGpsTrackingSection({
         </div>
       </div>
 
-      {/* Main Interactive Map (Google Maps or OpenStreetMap Leaflet fallback) + Complaint Location Details Split */}
+      {/* Main Interactive Google Map + Complaint Location Details Split */}
       <div className={`grid grid-cols-1 lg:grid-cols-12 gap-5 ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
         {/* Interactive Map */}
         <div className="lg:col-span-7 flex flex-col gap-3">
-          {!googleMapsAvailable ? (
-            <div className="relative rounded-xl overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D]">
-              <div className={`w-full ${isFullscreen ? 'h-[55vh] lg:h-[68vh]' : 'h-[360px] sm:h-[440px]'}`}>
-                <LeafletAdminTrackingMap
-                  items={gpsComplaints.map((c) => ({
-                    complaintId: c.complaintId,
-                    title: c.title,
-                    citizenName: c.citizenName,
-                    citizenCode: c.citizenCode,
-                    categoryLabel: translateCategory(c.category),
-                    villageName: c.villageName,
-                    panchayat: c.panchayat,
-                    statusLabel: translateStatus(c.status),
-                    statusColor: STATUS_PIN_COLORS[c.status] || '#DC2626',
-                    latitude: c.latitude,
-                    longitude: c.longitude,
-                    liveActive: hasLiveCitizenLocation(c),
-                    liveLatitude: c.liveLatitude,
-                    liveLongitude: c.liveLongitude,
-                    trackingStatus: c.trackingStatus,
-                  }))}
-                  selectedComplaintId={selectedComplaint?.complaintId ?? null}
-                  fitTrigger={fitTrigger}
-                  isFullscreen={isFullscreen}
-                  mapType={mapType}
-                  travelMode={travelMode}
-                  adminOrigin={useAdminOrigin ? adminOrigin : null}
-                  ariaLabel={t('adminGps.mapAriaLabel')}
-                  onMapTypeChange={setMapType}
-                  onSelectComplaint={(cid) => {
-                    setSelectedId(cid);
-                    setActionMode('none');
-                    setActionFeedback(null);
-                  }}
-                />
-              </div>
-
-              {gpsComplaints.length === 0 && (
-                <div className="absolute inset-0 z-[450] bg-white/85 dark:bg-[#0F1A24]/85 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
-                  <MapPin className="w-8 h-8 text-[#526170] dark:text-[#94A3B8] mb-2" aria-hidden="true" />
-                  <p className="text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
-                    {t('adminGps.noMarkersTitle')}
-                  </p>
-                  <p className="text-xs text-[#526170] dark:text-[#94A3B8] mt-1 max-w-xs">
-                    {t('adminGps.noMarkersDesc')}
-                  </p>
-                </div>
-              )}
-            </div>
+          {googleMaps.status !== 'ready' ? (
+            <GoogleMapsStatusPanel
+              status={googleMaps.status}
+              errorReason={googleMaps.errorReason}
+              onRetry={googleMaps.retry}
+              className={`w-full ${isFullscreen ? 'h-[55vh] lg:h-[68vh]' : 'h-[360px] sm:h-[440px]'}`}
+            />
           ) : (
             <div className="relative rounded-xl overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#1D2D3D]">
               <div

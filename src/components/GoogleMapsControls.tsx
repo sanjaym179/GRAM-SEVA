@@ -1,22 +1,130 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Compass, Layers, Loader2, Locate, MapPin, Minus, Plus, Search, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Compass,
+  Layers,
+  Loader2,
+  Locate,
+  MapPin,
+  Minus,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { GOOGLE_MAPS_API_KEY, searchGeocode, triggerQuotaExceededBanner } from '../services/api';
+import { searchGeocode, triggerQuotaExceededBanner } from '../services/api';
 import type { ReverseGeocodeResult } from '../types/complaint';
 
 export type GoogleMapTypeId = 'roadmap' | 'satellite' | 'hybrid';
 
-export function useGoogleMapsAvailable(): boolean {
-  const [fallbackToOsm, setFallbackToOsm] = useState(false);
+export type GoogleMapsRuntimeStatus =
+  | 'resolving_key'
+  | 'missing_key'
+  | 'loading'
+  | 'ready'
+  | 'auth_failure'
+  | 'load_failed'
+  | 'quota_exceeded';
 
-  useEffect(() => {
-    const onQuotaOrAuthFailure = () => setFallbackToOsm(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
-  }, []);
+export interface GoogleMapsState {
+  apiKey: string;
+  status: GoogleMapsRuntimeStatus;
+  errorReason: string | null;
+  retry: () => void;
+}
 
-  return Boolean(GOOGLE_MAPS_API_KEY) && !fallbackToOsm;
+export const GoogleMapsStateContext = createContext<GoogleMapsState>({
+  apiKey: '',
+  status: 'missing_key',
+  errorReason: null,
+  retry: () => {},
+});
+
+export function useGoogleMapsState(): GoogleMapsState {
+  return useContext(GoogleMapsStateContext);
+}
+
+export interface GoogleMapsStatusPanelProps {
+  status: GoogleMapsRuntimeStatus;
+  errorReason?: string | null;
+  onRetry?: () => void;
+  className?: string;
+}
+
+export function GoogleMapsStatusPanel({
+  status,
+  errorReason,
+  onRetry,
+  className = 'w-full h-64 sm:h-72',
+}: GoogleMapsStatusPanelProps) {
+  const { t } = useTranslation();
+
+  if (status === 'resolving_key' || status === 'loading') {
+    return (
+      <div
+        role="status"
+        className={`${className} rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-[#F4F7FA] dark:bg-[#162330] flex flex-col items-center justify-center p-6 text-center`}
+      >
+        <Loader2 className="w-7 h-7 text-[#168C83] dark:text-[#2DD4BF] animate-spin mb-2.5" aria-hidden="true" />
+        <p className="text-xs sm:text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
+          Loading Google Maps...
+        </p>
+        <p className="text-[11px] text-[#526170] dark:text-[#94A3B8] mt-1">
+          Connecting to Google Maps JavaScript API
+        </p>
+      </div>
+    );
+  }
+
+  const originHint =
+    typeof window !== 'undefined' ? `${window.location.origin}/*` : '';
+
+  let title = 'Unable to load Google Maps';
+  let description = t('gps.mapKeyMissing');
+
+  if (status === 'missing_key') {
+    title = 'Google Maps API Key Missing';
+    description =
+      'VITE_GOOGLE_MAPS_API_KEY is not configured in this build or deployment environment. Add VITE_GOOGLE_MAPS_API_KEY to your Vercel/Render environment variables and redeploy.';
+  } else if (status === 'auth_failure') {
+    title = 'Google Maps Authentication or Domain Restriction Error';
+    description = `Google Maps rejected the API key${errorReason ? ` (${errorReason})` : ''}. Ensure Maps JavaScript API and Places API are enabled, billing is active, and ${originHint || 'this domain'} is authorized under HTTP referrer restrictions in Google Cloud Console.`;
+  } else if (status === 'quota_exceeded') {
+    title = 'Google Maps Quota Exceeded';
+    description =
+      'Google Maps Platform request quota has been reached for the configured API key. Check your Google Cloud Console billing and quota settings.';
+  } else if (status === 'load_failed') {
+    title = 'Google Maps Failed to Load';
+    description =
+      'Could not load the Google Maps JavaScript API script. Please verify your internet connection, disable ad/script blockers if active, and try again.';
+  }
+
+  return (
+    <div
+      role="alert"
+      className={`${className} rounded-lg border border-[#D9534F]/40 bg-[#FEF2F2] dark:bg-[#2A161B] flex flex-col items-center justify-center p-6 text-center`}
+    >
+      <AlertTriangle className="w-8 h-8 text-[#D9534F] dark:text-[#F87171] mb-2.5" aria-hidden="true" />
+      <p className="text-sm font-semibold text-[#172B3A] dark:text-[#F1F5F9]">
+        {title}
+      </p>
+      <p className="text-xs text-[#526170] dark:text-[#CBD5E1] mt-1.5 max-w-md leading-relaxed">
+        {description}
+      </p>
+      {onRetry && status !== 'missing_key' && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-3.5 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#173B57] hover:bg-[#168C83] dark:bg-[#168C83] dark:hover:bg-[#12736B] text-white text-xs font-semibold transition-colors cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{t('gps.retryBtn')}</span>
+        </button>
+      )}
+    </div>
+  );
 }
 
 export interface ParsedPlaceLocation {
@@ -52,13 +160,15 @@ export function useAutocompleteSuggestions(
   placesReady: boolean;
   resetSession: () => void;
 } {
+  const { status } = useGoogleMapsState();
+  const canUsePlaces = status === 'ready';
   const placesLib = useMapsLibrary('places');
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
   const [suggestions, setSuggestions] = useState<google.maps.places.AutocompleteSuggestion[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    if (!enabled || !placesLib) {
+    if (!enabled || !canUsePlaces || !placesLib) {
       setSuggestions([]);
       setIsLoading(false);
       return;
@@ -107,12 +217,12 @@ export function useAutocompleteSuggestions(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [enabled, inputString, placesLib]);
+  }, [canUsePlaces, enabled, inputString, placesLib]);
 
   return {
     suggestions,
     isLoading,
-    placesReady: Boolean(placesLib),
+    placesReady: canUsePlaces && Boolean(placesLib),
     resetSession: () => {
       sessionTokenRef.current = null;
       setSuggestions([]);
@@ -184,145 +294,14 @@ interface PlaceSearchBoxProps {
   onSelectLocation: (loc: ParsedPlaceLocation) => void;
 }
 
-export function PlaceSearchBox(props: PlaceSearchBoxProps) {
-  const googleMapsAvailable = useGoogleMapsAvailable();
-  if (googleMapsAvailable) {
-    return <GooglePlaceSearchBox {...props} />;
-  }
-  return <OsmPlaceSearchBox {...props} />;
-}
-
-function OsmPlaceSearchBox({
+export function PlaceSearchBox({
   language,
   placeholder,
   onSelectLocation,
 }: PlaceSearchBoxProps) {
   const { t } = useTranslation();
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const [results, setResults] = useState<ReverseGeocodeResult[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!open) {
-      setResults([]);
-      return;
-    }
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setResults([]);
-      return;
-    }
-
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const res = await searchGeocode(trimmed, language);
-        if (!cancelled) {
-          setResults(res.results || []);
-        }
-      } catch {
-        if (!cancelled) setResults([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, 300);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [language, open, query]);
-
-  const handleSelectItem = (item: ReverseGeocodeResult) => {
-    onSelectLocation({
-      latitude: item.latitude,
-      longitude: item.longitude,
-      street: item.street || '',
-      villageName: item.villageName || '',
-      panchayatName: item.panchayatName || '',
-      taluk: item.taluk || '',
-      district: item.district || '',
-      state: item.state || '',
-      pincode: item.pincode || '',
-      country: item.country || 'India',
-      addressLine: item.addressLine || item.displayName,
-    });
-    setQuery(item.addressLine || item.displayName);
-    setResults([]);
-    setOpen(false);
-  };
-
-  return (
-    <div className="relative">
-      <div className="relative flex items-center">
-        <Search
-          className="w-4 h-4 text-[#526170] dark:text-[#94A3B8] absolute left-3 pointer-events-none"
-          aria-hidden="true"
-        />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setOpen(true);
-          }}
-          onFocus={() => setOpen(true)}
-          placeholder={placeholder || t('gps.searchPlacePlaceholder')}
-          aria-label={placeholder || t('gps.searchPlacePlaceholder')}
-          className="w-full pl-9 pr-9 py-2 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] text-xs sm:text-sm text-[#172B3A] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] dark:placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#168C83]/30 focus:border-[#168C83]"
-        />
-        {loading ? (
-          <Loader2
-            className="w-4 h-4 text-[#168C83] animate-spin absolute right-3"
-            aria-hidden="true"
-          />
-        ) : query ? (
-          <button
-            type="button"
-            onClick={() => {
-              setQuery('');
-              setResults([]);
-              setOpen(false);
-            }}
-            aria-label={t('gps.clearBtn')}
-            className="absolute right-2.5 p-0.5 text-[#526170] hover:text-[#172B3A] dark:text-[#94A3B8] dark:hover:text-white cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        ) : null}
-      </div>
-
-      {open && results.length > 0 && (
-        <ul
-          role="listbox"
-          className="absolute left-0 right-0 mt-1 z-[450] max-h-56 overflow-y-auto rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] shadow-lg divide-y divide-[#DCE5EC]/60 dark:divide-[#283A4B]/60"
-        >
-          {results.map((item, idx) => (
-            <li key={`${item.latitude}-${item.longitude}-${idx}`}>
-              <button
-                type="button"
-                onClick={() => handleSelectItem(item)}
-                className="w-full text-left px-3 py-2 text-xs hover:bg-[#F4F7FA] dark:hover:bg-[#1D2D3D] flex items-start gap-2 text-[#172B3A] dark:text-[#F1F5F9] cursor-pointer"
-              >
-                <MapPin className="w-3.5 h-3.5 text-[#168C83] dark:text-[#2DD4BF] shrink-0 mt-0.5" aria-hidden="true" />
-                <span className="truncate">{item.displayName}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function GooglePlaceSearchBox({
-  language,
-  placeholder,
-  onSelectLocation,
-}: PlaceSearchBoxProps) {
-  const { t } = useTranslation();
+  const { status } = useGoogleMapsState();
+  const mapsReady = status === 'ready';
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [fallbackResults, setFallbackResults] = useState<ReverseGeocodeResult[]>([]);
@@ -330,11 +309,11 @@ function GooglePlaceSearchBox({
 
   const { suggestions, isLoading, placesReady, resetSession } = useAutocompleteSuggestions(
     query,
-    open
+    open && mapsReady
   );
 
   useEffect(() => {
-    if (placesReady || !open) {
+    if (!mapsReady || placesReady || !open) {
       setFallbackResults([]);
       return;
     }
@@ -363,7 +342,7 @@ function GooglePlaceSearchBox({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [language, open, placesReady, query]);
+  }, [language, mapsReady, open, placesReady, query]);
 
   const handleSelectPrediction = async (suggestion: google.maps.places.AutocompleteSuggestion) => {
     if (!suggestion.placePrediction) return;
@@ -419,6 +398,7 @@ function GooglePlaceSearchBox({
         <input
           type="text"
           value={query}
+          disabled={!mapsReady}
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
@@ -426,7 +406,7 @@ function GooglePlaceSearchBox({
           onFocus={() => setOpen(true)}
           placeholder={placeholder || t('gps.searchPlacePlaceholder')}
           aria-label={placeholder || t('gps.searchPlacePlaceholder')}
-          className="w-full pl-9 pr-9 py-2 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] text-xs sm:text-sm text-[#172B3A] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] dark:placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#168C83]/30 focus:border-[#168C83]"
+          className="w-full pl-9 pr-9 py-2 rounded-lg border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330] text-xs sm:text-sm text-[#172B3A] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] dark:placeholder:text-[#64748B] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#168C83]/30 focus:border-[#168C83]"
         />
         {busy ? (
           <Loader2
@@ -570,6 +550,7 @@ export function MapOverlayControls({
       map.setZoom(15);
       return;
     }
+    if (typeof google === 'undefined' || !google.maps?.LatLngBounds) return;
     const bounds = new google.maps.LatLngBounds();
     for (const pt of fitPoints) {
       bounds.extend(pt);
@@ -642,18 +623,18 @@ export function MapCameraSync({
   zoom = 16,
 }: {
   mapId?: string;
-  center: { lat: number; lng: number } | null;
+  center: { lat: number; lng: number; seq?: number } | null;
   zoom?: number;
 }) {
   const map = useMap(mapId);
 
   useEffect(() => {
     if (!map || !center) return;
-    map.panTo(center);
+    map.panTo({ lat: center.lat, lng: center.lng });
     if ((map.getZoom() ?? 10) < zoom - 1) {
       map.setZoom(zoom);
     }
-  }, [map, center?.lat, center?.lng, zoom]);
+  }, [map, center?.lat, center?.lng, center?.seq, zoom]);
 
   return null;
 }

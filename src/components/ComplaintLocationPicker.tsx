@@ -32,6 +32,7 @@ import {
 } from '../services/api';
 import type { LocationSource } from '../types/complaint';
 import {
+  GoogleMapsStatusPanel,
   MapCameraSync,
   MapCircleOverlay,
   MapOverlayControls,
@@ -39,9 +40,8 @@ import {
   type GoogleMapTypeId,
   type ParsedPlaceLocation,
   PlaceSearchBox,
-  useGoogleMapsAvailable,
+  useGoogleMapsState,
 } from './GoogleMapsControls';
-import { LeafletLocationPickerMap } from './LeafletOsmMaps';
 
 export interface GpsLocationState {
   latitude: number | null;
@@ -124,11 +124,11 @@ export function ComplaintLocationPicker({
     value.trackingEnabled ? 'ACTIVE' : 'STOPPED'
   );
   const [consentChecked, setConsentChecked] = useState(Boolean(value.consentGranted ?? true));
-  const googleMapsAvailable = useGoogleMapsAvailable();
+  const googleMaps = useGoogleMapsState();
   const [trackingBanner, setTrackingBanner] = useState<'active' | 'paused' | 'stopped' | null>(null);
   const [showMap, setShowMap] = useState(true);
   const [mapType, setMapType] = useState<GoogleMapTypeId>('roadmap');
-  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number } | null>(null);
+  const [cameraFocus, setCameraFocus] = useState<{ lat: number; lng: number; seq?: number } | null>(null);
   const [verifyingLocation, setVerifyingLocation] = useState(false);
   const [geocodeOfflineNotice, setGeocodeOfflineNotice] = useState(false);
   const [coordsCopied, setCoordsCopied] = useState(false);
@@ -202,7 +202,7 @@ export function ComplaintLocationPicker({
       const targetLng = shouldKeepManualPin ? curr.longitude! : roundedLng;
       const nextSource: LocationSource = shouldKeepManualPin ? 'MANUAL' : source;
 
-      setCameraFocus({ lat: targetLat, lng: targetLng });
+      setCameraFocus({ lat: targetLat, lng: targetLng, seq: Date.now() });
 
       const optimistic: GpsLocationState = {
         ...curr,
@@ -294,7 +294,7 @@ export function ComplaintLocationPicker({
     const nowIso = new Date().toISOString();
     setShowMap(true);
     setGeocodeOfflineNotice(false);
-    setCameraFocus({ lat: place.latitude, lng: place.longitude });
+    setCameraFocus({ lat: place.latitude, lng: place.longitude, seq: Date.now() });
     lastGeocodeRef.current = { lat: place.latitude, lng: place.longitude, time: Date.now() };
     onChange({
       ...latestValueRef.current,
@@ -532,9 +532,9 @@ export function ComplaintLocationPicker({
 
   const handleRecenterToDevice = () => {
     if (value.deviceLatitude !== null && value.deviceLongitude !== null) {
-      setCameraFocus({ lat: value.deviceLatitude, lng: value.deviceLongitude });
+      setCameraFocus({ lat: value.deviceLatitude, lng: value.deviceLongitude, seq: Date.now() });
     } else if (value.latitude !== null && value.longitude !== null) {
-      setCameraFocus({ lat: value.latitude, lng: value.longitude });
+      setCameraFocus({ lat: value.latitude, lng: value.longitude, seq: Date.now() });
     } else {
       handleDetectGps(false);
     }
@@ -974,25 +974,15 @@ export function ComplaintLocationPicker({
         </div>
       )}
 
-      {/* Interactive Map (Google Maps or OpenStreetMap Leaflet fallback) with Blue User Marker & Draggable Red Complaint Pin */}
+      {/* Interactive Google Map with Blue User Marker & Draggable Red Complaint Pin */}
       {showMap && (
         <div className="space-y-2.5">
-          {!googleMapsAvailable ? (
-            <LeafletLocationPickerMap
-              devicePosition={devicePosition}
-              complaintPinPosition={complaintPinPosition}
-              accuracyMeters={value.accuracy}
-              cameraFocus={cameraFocus}
-              mapType={mapType}
-              onMapTypeChange={setMapType}
-              onSelectCoordinates={(lat, lng) => {
-                void applyCoordinates(lat, lng, null, 'MANUAL', {
-                  isDeviceFix: false,
-                  timestampMs: Date.now(),
-                  isUpdate: true,
-                });
-              }}
-              onLocateClick={handleRecenterToDevice}
+          {googleMaps.status !== 'ready' ? (
+            <GoogleMapsStatusPanel
+              status={googleMaps.status}
+              errorReason={googleMaps.errorReason}
+              onRetry={googleMaps.retry}
+              className="w-full h-64 sm:h-72"
             />
           ) : (
             <div className="relative w-full h-64 sm:h-72 rounded-lg overflow-hidden border border-[#DCE5EC] dark:border-[#283A4B] bg-white dark:bg-[#162330]">

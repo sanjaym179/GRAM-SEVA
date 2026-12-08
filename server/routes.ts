@@ -90,13 +90,59 @@ const upload = multer({
   },
 });
 
-function getServerGoogleMapsKey(): string {
-  return (
-    process.env.GOOGLE_GEOCODING_API_KEY ||
-    process.env.GOOGLE_MAPS_API_KEY ||
-    process.env.VITE_GOOGLE_MAPS_API_KEY ||
-    ''
-  ).trim();
+function normalizeMapsApiKey(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length < 15) return '';
+  const upper = trimmed.toUpperCase();
+  if (
+    upper.includes('YOUR_') ||
+    upper.includes('MY_') ||
+    upper.includes('PLACEHOLDER') ||
+    upper === 'UNDEFINED' ||
+    upper === 'NULL'
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+function getServerGoogleMapsKeyCandidates(): string[] {
+  const rawCandidates = [
+    process.env.GOOGLE_GEOCODING_API_KEY,
+    process.env.GOOGLE_MAPS_API_KEY,
+    process.env.VITE_GOOGLE_MAPS_API_KEY,
+  ];
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const candidate of rawCandidates) {
+    const normalized = normalizeMapsApiKey(candidate);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      valid.push(normalized);
+    }
+  }
+  return valid;
+}
+
+function getSafeRequestReferer(req: Request): string | null {
+  const host = req.get('host');
+  const inferredHostUrl = host ? `${req.protocol || 'https'}://${host}/` : '';
+  const raw =
+    req.get('referer') ||
+    req.get('origin') ||
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.APP_URL ||
+    inferredHostUrl;
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return `${parsed.origin}/`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 const REVERSE_GEO_CACHE = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
@@ -865,6 +911,13 @@ export function createApiRouter() {
     res.json(computeDashboardStats());
   });
 
+  router.get('/maps/config', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      apiKey: normalizeMapsApiKey(process.env.VITE_GOOGLE_MAPS_API_KEY),
+    });
+  });
+
   router.get('/geocode/reverse', async (req: Request, res: Response) => {
     const lat = parseOptionalCoordinate(req.query.lat, -90, 90);
     const lon = parseOptionalCoordinate(req.query.lon, -180, 180);
@@ -881,9 +934,10 @@ export function createApiRouter() {
       return;
     }
 
-    const googleKey = getServerGoogleMapsKey();
+    const googleKeys = getServerGoogleMapsKeyCandidates();
+    const requestReferer = getSafeRequestReferer(req);
 
-    if (googleKey) {
+    for (const googleKey of googleKeys) {
       try {
         const gUrl = new URL('https://geocode.googleapis.com/v4/geocode/location');
         gUrl.searchParams.set('location.latitude', String(lat));
@@ -891,17 +945,22 @@ export function createApiRouter() {
         gUrl.searchParams.set('languageCode', rawLang);
         gUrl.searchParams.set('regionCode', 'IN');
 
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': googleKey,
+          'X-Goog-FieldMask':
+            'results.placeId,results.formattedAddress,results.addressComponents,results.location',
+          'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        };
+        if (requestReferer) {
+          headers.Referer = requestReferer;
+        }
+
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 7000);
         const gRes = await fetch(gUrl.toString(), {
           method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Goog-Api-Key': googleKey,
-            'X-Goog-FieldMask':
-              'results.placeId,results.formattedAddress,results.addressComponents,results.location',
-            'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-          },
+          headers,
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -916,140 +975,31 @@ export function createApiRouter() {
             res.json(payload);
             return;
           }
+        } else if (!gRes.ok) {
+          console.warn(
+            `Google reverse geocode failed with HTTP ${gRes.status} (referer=${requestReferer || 'none'})`
+          );
         }
       } catch {
-        // Fall through cleanly to Nominatim/coordinate fallback if Google unavailable or rate-limited
+        // Try next valid key candidate or return coordinate fallback
       }
     }
 
-    const nominatimUrl = new URL('https://nominatim.openstreetmap.org/reverse');
-    nominatimUrl.searchParams.set('format', 'jsonv2');
-    nominatimUrl.searchParams.set('lat', String(lat));
-    nominatimUrl.searchParams.set('lon', String(lon));
-    nominatimUrl.searchParams.set('addressdetails', '1');
-    nominatimUrl.searchParams.set('zoom', '18');
-
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6500);
-      const geoRes = await fetch(nominatimUrl.toString(), {
-        headers: {
-          'User-Agent': 'GramSevaCivicPortal/1.0 (https://gramseva.local)',
-          'Accept-Language': `${rawLang},en;q=0.8`,
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!geoRes.ok) {
-        res.status(200).json({
-          latitude: lat,
-          longitude: lon,
-          street: '',
-          villageName: '',
-          panchayatName: '',
-          taluk: '',
-          district: '',
-          state: '',
-          pincode: '',
-          country: 'India',
-          addressLine: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
-          displayName: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
-          provider: 'coordinates-fallback',
-        });
-        return;
-      }
-
-      const data = (await geoRes.json()) as {
-        display_name?: string;
-        address?: Record<string, string | undefined>;
-      };
-      const addr = data.address || {};
-
-      const street =
-        addr.house_number && addr.road
-          ? `${addr.house_number} ${addr.road}`
-          : addr.road ||
-            addr.pedestrian ||
-            addr.residential ||
-            addr.footway ||
-            addr.path ||
-            addr.neighbourhood ||
-            '';
-      const villageName =
-        addr.village ||
-        addr.hamlet ||
-        addr.suburb ||
-        addr.town ||
-        addr.locality ||
-        addr.neighbourhood ||
-        addr.city_district ||
-        addr.city ||
-        '';
-      const panchayatName =
-        addr.gram_panchayat ||
-        addr.municipality ||
-        (addr.village ? `${addr.village} Gram Panchayat` : '') ||
-        addr.town ||
-        addr.suburb ||
-        '';
-      const taluk = addr.subdistrict || addr.county || '';
-      const district = addr.state_district || addr.city_district || addr.county || addr.city || '';
-      const state = addr.state || '';
-      const pincode = addr.postcode || '';
-      const country = addr.country || 'India';
-
-      const addressParts = [
-        street,
-        addr.neighbourhood || addr.suburb || addr.hamlet,
-        villageName && villageName !== (addr.suburb || addr.hamlet) ? villageName : '',
-        taluk && taluk !== district ? taluk : '',
-        district,
-        state,
-        pincode,
-        country,
-      ].filter((part): part is string => Boolean(part && part.trim()));
-
-      const uniqueParts = Array.from(new Set(addressParts));
-      const addressLine =
-        uniqueParts.length > 0
-          ? uniqueParts.join(', ')
-          : data.display_name || `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
-
-      const payload = {
-        latitude: lat,
-        longitude: lon,
-        street,
-        villageName,
-        panchayatName,
-        taluk,
-        district,
-        state,
-        pincode,
-        country,
-        addressLine,
-        displayName: data.display_name || addressLine,
-        provider: 'openstreetmap-nominatim',
-      };
-      setCachedReverseGeocode(cacheKey, payload);
-      res.json(payload);
-    } catch {
-      res.status(200).json({
-        latitude: lat,
-        longitude: lon,
-        street: '',
-        villageName: '',
-        panchayatName: '',
-        taluk: '',
-        district: '',
-        state: '',
-        pincode: '',
-        country: 'India',
-        addressLine: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
-        displayName: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
-        provider: 'coordinates-fallback',
-      });
-    }
+    res.status(200).json({
+      latitude: lat,
+      longitude: lon,
+      street: '',
+      villageName: '',
+      panchayatName: '',
+      taluk: '',
+      district: '',
+      state: '',
+      pincode: '',
+      country: 'India',
+      addressLine: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
+      displayName: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
+      provider: 'coordinates-fallback',
+    });
   });
 
   router.get('/geocode/search', async (req: Request, res: Response) => {
@@ -1060,9 +1010,10 @@ export function createApiRouter() {
     }
 
     const rawLang = String(req.query.lang || 'en').replace(/[^a-zA-Z-]/g, '').slice(0, 10) || 'en';
-    const googleKey = getServerGoogleMapsKey();
+    const googleKeys = getServerGoogleMapsKeyCandidates();
+    const requestReferer = getSafeRequestReferer(req);
 
-    if (googleKey) {
+    for (const googleKey of googleKeys) {
       try {
         const gUrl = new URL(
           `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(query)}`
@@ -1070,17 +1021,22 @@ export function createApiRouter() {
         gUrl.searchParams.set('languageCode', rawLang);
         gUrl.searchParams.set('regionCode', 'IN');
 
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': googleKey,
+          'X-Goog-FieldMask':
+            'results.placeId,results.formattedAddress,results.addressComponents,results.location',
+          'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        };
+        if (requestReferer) {
+          headers.Referer = requestReferer;
+        }
+
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 7000);
         const gRes = await fetch(gUrl.toString(), {
           method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Goog-Api-Key': googleKey,
-            'X-Goog-FieldMask':
-              'results.placeId,results.formattedAddress,results.addressComponents,results.location',
-            'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-          },
+          headers,
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -1100,73 +1056,11 @@ export function createApiRouter() {
           }
         }
       } catch {
-        // Fall through cleanly
+        // Try next valid key candidate
       }
     }
 
-    try {
-      const nomUrl = new URL('https://nominatim.openstreetmap.org/search');
-      nomUrl.searchParams.set('format', 'jsonv2');
-      nomUrl.searchParams.set('q', query);
-      nomUrl.searchParams.set('addressdetails', '1');
-      nomUrl.searchParams.set('limit', '5');
-      nomUrl.searchParams.set('countrycodes', 'in');
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6500);
-      const nomRes = await fetch(nomUrl.toString(), {
-        headers: {
-          'User-Agent': 'GramSevaCivicPortal/1.0 (https://gramseva.local)',
-          'Accept-Language': `${rawLang},en;q=0.8`,
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!nomRes.ok) {
-        res.json({ results: [] });
-        return;
-      }
-      const list = (await nomRes.json()) as Array<{
-        lat?: string;
-        lon?: string;
-        display_name?: string;
-        address?: Record<string, string | undefined>;
-      }>;
-      const results = (Array.isArray(list) ? list : [])
-        .map((item) => {
-          const rLat = Number(item.lat);
-          const rLon = Number(item.lon);
-          if (!Number.isFinite(rLat) || !Number.isFinite(rLon)) return null;
-          const addr = item.address || {};
-          const street =
-            addr.house_number && addr.road
-              ? `${addr.house_number} ${addr.road}`
-              : addr.road || addr.pedestrian || addr.residential || '';
-          const villageName =
-            addr.village || addr.hamlet || addr.suburb || addr.town || addr.city || '';
-          const district = addr.state_district || addr.county || addr.city || '';
-          return {
-            latitude: Math.round(rLat * 1_000_000) / 1_000_000,
-            longitude: Math.round(rLon * 1_000_000) / 1_000_000,
-            street,
-            villageName,
-            panchayatName: addr.gram_panchayat || (villageName ? `${villageName} Gram Panchayat` : ''),
-            taluk: addr.subdistrict || addr.county || '',
-            district,
-            state: addr.state || '',
-            pincode: addr.postcode || '',
-            country: addr.country || 'India',
-            addressLine: item.display_name || `${rLat.toFixed(6)}, ${rLon.toFixed(6)}`,
-            displayName: item.display_name || `${rLat.toFixed(6)}, ${rLon.toFixed(6)}`,
-            provider: 'openstreetmap-nominatim',
-          };
-        })
-        .filter((r): r is NonNullable<typeof r> => r !== null);
-      res.json({ results });
-    } catch {
-      res.json({ results: [] });
-    }
+    res.json({ results: [] });
   });
 
   router.post('/gps/permission-log', (req: Request, res: Response) => {
