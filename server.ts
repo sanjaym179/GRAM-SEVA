@@ -9,9 +9,16 @@ import { initAdminWebSocketServer } from './server/wsHub.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const DOWNLOADS_DIR = path.resolve(process.cwd(), 'downloads');
+const DOWNLOADS_DIR = process.env.DOWNLOADS_DIR?.trim()
+  ? path.resolve(process.env.DOWNLOADS_DIR.trim())
+  : path.resolve(process.cwd(), 'downloads');
+if (!fs.existsSync(DOWNLOADS_DIR)) {
+  fs.mkdirSync(DOWNLOADS_DIR, { recursive: true, mode: 0o755 });
+}
 const APK_FILENAME = 'gram-seva.apk';
 const APK_MIME_TYPE = 'application/vnd.android.package-archive';
+const ANDROID_PACKAGE_NAME = 'in.gov.gramseva.app';
+const ANDROID_VERSION_NAME = '1.0.0';
 
 function getValidatedExternalApkUrl(): string | null {
   const raw = process.env.ANDROID_APK_URL?.trim();
@@ -66,6 +73,8 @@ async function startServer() {
           downloadUrl: '/downloads/gram-seva.apk',
           fileSizeBytes: stat.size,
           mimeType: APK_MIME_TYPE,
+          packageName: ANDROID_PACKAGE_NAME,
+          versionName: ANDROID_VERSION_NAME,
         });
         return;
       }
@@ -79,6 +88,8 @@ async function startServer() {
         downloadUrl: externalUrl,
         fileSizeBytes: null,
         mimeType: APK_MIME_TYPE,
+        packageName: ANDROID_PACKAGE_NAME,
+        versionName: ANDROID_VERSION_NAME,
       });
       return;
     }
@@ -89,22 +100,38 @@ async function startServer() {
       downloadUrl: null,
       fileSizeBytes: null,
       mimeType: APK_MIME_TYPE,
+      packageName: ANDROID_PACKAGE_NAME,
+      versionName: ANDROID_VERSION_NAME,
     });
   });
 
   // Serve the official Android APK with explicit MIME type and Content-Disposition
   app.get('/downloads/gram-seva.apk', (_req: Request, res: Response) => {
     const resolved = path.resolve(DOWNLOADS_DIR, APK_FILENAME);
-    if (!resolved.startsWith(DOWNLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).json({
-        error: 'Official Gram Seva APK file has not been placed in /downloads yet.',
-      });
+    if (resolved.startsWith(DOWNLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+      const stat = fs.statSync(resolved);
+      if (stat.isFile() && stat.size > 0) {
+        res.sendFile(resolved, {
+          headers: {
+            'Content-Type': APK_MIME_TYPE,
+            'Content-Disposition': `attachment; filename="${APK_FILENAME}"`,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-cache',
+          },
+        });
+        return;
+      }
+    }
+
+    const externalUrl = getValidatedExternalApkUrl();
+    if (externalUrl) {
+      res.redirect(302, externalUrl);
       return;
     }
-    res.setHeader('Content-Type', APK_MIME_TYPE);
-    res.setHeader('Content-Disposition', `attachment; filename="${APK_FILENAME}"`);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(resolved);
+
+    res.status(404).json({
+      error: 'Official Gram Seva APK file has not been placed in /downloads yet.',
+    });
   });
 
   // Mount API routes
@@ -130,6 +157,62 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    app.use('/@vite/client', (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET') {
+        next();
+        return;
+      }
+      delete req.headers['if-none-match'];
+      delete req.headers['if-modified-since'];
+
+      const chunks: Buffer[] = [];
+      const origSetHeader = res.setHeader.bind(res);
+      const origEnd = res.end.bind(res);
+
+      res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+        const lower = name.toLowerCase();
+        if (lower === 'content-length' || lower === 'etag') {
+          return res;
+        }
+        return origSetHeader(name, value);
+      }) as typeof res.setHeader;
+
+      res.write = ((chunk: unknown) => {
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        }
+        return true;
+      }) as typeof res.write;
+
+      res.end = ((chunk?: unknown, ...rest: unknown[]) => {
+        if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        }
+        const maybeCb = typeof chunk === 'function' ? chunk : rest.find((r) => typeof r === 'function');
+        const cb = typeof maybeCb === 'function' ? (maybeCb as () => void) : undefined;
+        if (chunks.length === 0) {
+          return origEnd(cb);
+        }
+        const body = Buffer.concat(chunks).toString('utf8');
+        const patched = body
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          )
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR disabled: WebSocket transport disabled */'
+          )
+          .replace(
+            'setupForwardConsoleHandler(transport, forwardConsole);',
+            '/* HMR disabled: console forwarding disabled */'
+          );
+        origSetHeader('Content-Length', Buffer.byteLength(patched, 'utf8'));
+        return origEnd(patched, cb);
+      }) as typeof res.end;
+
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -137,7 +220,12 @@ async function startServer() {
       express.static(distDir, {
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath);
-          if (base === 'index.html' || base === 'service-worker.js' || base === 'manifest.json') {
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'service-worker.js' ||
+            base === 'manifest.json'
+          ) {
             res.setHeader('Cache-Control', 'no-cache');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -145,6 +233,18 @@ async function startServer() {
         },
       })
     );
+    app.get(['/sw.js', '/service-worker.js'], (_req: Request, res: Response) => {
+      const swPath = [path.join(distDir, 'sw.js'), path.join(distDir, 'service-worker.js')].find(
+        (candidate) => fs.existsSync(candidate)
+      );
+      if (!swPath) {
+        res.status(404).type('application/javascript').send('// Service worker not built');
+        return;
+      }
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(swPath);
+    });
     app.get('*', (_req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));

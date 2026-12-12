@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gram Seva</string>
+    <string name="offline_title">Unable to connect to Gram Seva</string>
+    <string name="offline_message">Please check your internet connection and tap Retry.</string>
+    <string name="retry">Retry</string>
+</resources>

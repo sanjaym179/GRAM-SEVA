@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: "22.23.5"
+        value: "22"
       - key: JWT_SECRET
         generateValue: true
       - key: VITE_GOOGLE_MAPS_API_KEY

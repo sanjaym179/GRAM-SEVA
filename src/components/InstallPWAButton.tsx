@@ -128,22 +128,15 @@ export function InstallPWAButton({
 
   const handleInstallClick = async () => {
     setFeedback(null);
-
-    if (!isAndroidDevice()) {
-      setModalState({ type: 'non-android' });
-      setFeedback({
-        type: 'info',
-        key: 'pwa.nonAndroidMsg',
-      });
-      return;
-    }
-
     sharedStatus = 'downloading';
     setDownloadProgress(null);
     notifySubscribers();
 
     try {
       const statusRes = await fetch('/api/app/apk-status');
+      if (!statusRes.ok) {
+        throw new Error('Failed to check APK status.');
+      }
       const apkStatus = (await statusRes.json()) as ApkStatusResponse;
 
       if (!apkStatus.available || !apkStatus.downloadUrl) {
@@ -153,40 +146,7 @@ export function InstallPWAButton({
         return;
       }
 
-      if (apkStatus.source === 'local') {
-        const fileRes = await fetch(apkStatus.downloadUrl);
-        if (!fileRes.ok) {
-          throw new Error('Failed to fetch APK file.');
-        }
-
-        const total = Number(fileRes.headers.get('Content-Length') || apkStatus.fileSizeBytes || 0);
-        if (fileRes.body && total > 0) {
-          const reader = fileRes.body.getReader();
-          const chunks: Uint8Array[] = [];
-          let received = 0;
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              received += value.length;
-              setDownloadProgress(Math.min(100, Math.round((received / total) * 100)));
-            }
-          }
-
-          const blob = new Blob(chunks as BlobPart[], {
-            type: 'application/vnd.android.package-archive',
-          });
-          const objectUrl = URL.createObjectURL(blob);
-          triggerFileDownload(objectUrl);
-          setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
-        } else {
-          triggerFileDownload(apkStatus.downloadUrl);
-        }
-      } else {
-        triggerFileDownload(apkStatus.downloadUrl);
-      }
+      triggerFileDownload(apkStatus.downloadUrl);
 
       sharedStatus = 'idle';
       setDownloadProgress(null);

@@ -2,12 +2,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const DATA_DIR = process.env.DATA_DIR?.trim()
-  ? path.resolve(process.env.DATA_DIR.trim())
-  : path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+export function resolveWritableDir(
+  preferredEnvPath: string | undefined,
+  fallbackDir: string,
+  label: string
+): string {
+  const ensureRw = (dir: string): string => {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    }
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+    return dir;
+  };
+
+  const trimmed = preferredEnvPath?.trim();
+  if (trimmed) {
+    const customDir = path.resolve(trimmed);
+    try {
+      return ensureRw(customDir);
+    } catch (err) {
+      console.warn(
+        `[Storage] Configured ${label} (${customDir}) is not writable, falling back to ${fallbackDir}:`,
+        err instanceof Error ? err.message : 'Permission or path error'
+      );
+    }
+  }
+
+  return ensureRw(fallbackDir);
 }
+
+export function isDirWritable(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    }
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const DATA_DIR = resolveWritableDir(
+  process.env.DATA_DIR,
+  path.resolve(process.cwd(), 'data'),
+  'DATA_DIR'
+);
 
 const DB_PATH = path.join(DATA_DIR, 'gram_seva.db');
 export const db = new DatabaseSync(DB_PATH);

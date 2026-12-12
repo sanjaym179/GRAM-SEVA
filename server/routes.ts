@@ -25,8 +25,11 @@ import {
   verifyVerificationSessionToken,
 } from './auth.ts';
 import {
+  DATA_DIR,
   db,
   DEPARTMENTS,
+  isDirWritable,
+  resolveWritableDir,
   VALID_CATEGORIES,
   VALID_LOCATION_SOURCES,
   VALID_PRIORITIES,
@@ -53,12 +56,11 @@ import {
 } from './verificationEngine.ts';
 import { broadcastAdminEvent } from './wsHub.ts';
 
-export const UPLOADS_DIR = process.env.UPLOADS_DIR?.trim()
-  ? path.resolve(process.env.UPLOADS_DIR.trim())
-  : path.resolve(process.cwd(), 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
+export const UPLOADS_DIR = resolveWritableDir(
+  process.env.UPLOADS_DIR,
+  path.resolve(process.cwd(), 'uploads'),
+  'UPLOADS_DIR'
+);
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -69,7 +71,14 @@ const MIME_TO_EXT: Record<string, string> = {
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    cb(null, UPLOADS_DIR);
+    try {
+      if (!fs.existsSync(UPLOADS_DIR)) {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true, mode: 0o755 });
+      }
+      cb(null, UPLOADS_DIR);
+    } catch (err) {
+      cb(err instanceof Error ? err : new Error('Uploads directory unavailable'), UPLOADS_DIR);
+    }
   },
   filename: (_req, file, cb) => {
     const ext = MIME_TO_EXT[file.mimetype] || '.jpg';
@@ -890,7 +899,16 @@ export function createApiRouter() {
   const router = express.Router();
 
   router.get('/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'gram-seva-api' });
+    const dataDirWritable = isDirWritable(DATA_DIR);
+    const uploadsDirWritable = isDirWritable(UPLOADS_DIR);
+    res.status(dataDirWritable && uploadsDirWritable ? 200 : 503).json({
+      status: dataDirWritable && uploadsDirWritable ? 'ok' : 'degraded',
+      service: 'gram-seva-api',
+      storage: {
+        dataDirWritable,
+        uploadsDirWritable,
+      },
+    });
   });
 
   router.get('/meta', (_req: Request, res: Response) => {
