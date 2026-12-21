@@ -303,6 +303,20 @@ db.exec(`
     updated_by TEXT,
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS fcm_device_tokens (
+    token_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'CITIZEN',
+    user_id INTEGER,
+    citizen_code TEXT,
+    complaint_id TEXT,
+    platform TEXT NOT NULL DEFAULT 'android',
+    app_version TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `);
 
 function ensureColumnMigrations(): void {
@@ -422,6 +436,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_gps_perm_status ON gps_permission_events(status, created_at);
   CREATE INDEX IF NOT EXISTS idx_citizen_otps_lookup ON citizen_otps(channel, session_id, email, mobile_number, created_at);
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON complaint_auth_sessions(expires_at, consumed_at);
+  CREATE INDEX IF NOT EXISTS idx_fcm_tokens_role_active ON fcm_device_tokens(role, active, updated_at);
 `);
 
 function backfillCitizenCodes(): void {

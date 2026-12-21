@@ -23,3 +23,27 @@ services:
         sync: false
       - key: ADMIN_PASSCODE
         sync: false
+      - key: APP_URL
+        sync: false
+      - key: ANDROID_APK_URL
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: gram_seva
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: BREVO_SMTP_USER
+        sync: false
+      - key: BREVO_SMTP_KEY
+        sync: false
+      - key: BREVO_FROM_EMAIL
+        sync: false
+      - key: ADMIN_CONTACT_EMAIL
+        sync: false

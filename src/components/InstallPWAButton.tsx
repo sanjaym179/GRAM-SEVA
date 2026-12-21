@@ -31,17 +31,41 @@ export interface InstallPWAButtonProps {
 
 interface ApkStatusResponse {
   available: boolean;
+  verified?: boolean;
   source: 'local' | 'external' | 'none';
   downloadUrl: string | null;
   fileSizeBytes: number | null;
+  fileSizeFormatted?: string | null;
+  packageName?: string;
+  versionName?: string;
+  verificationError?: string | null;
 }
 
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let sharedStatus: InstallStatus = 'idle';
+let cachedApkStatus: ApkStatusResponse | null = null;
+let apkStatusPromise: Promise<ApkStatusResponse | null> | null = null;
 const subscribers = new Set<() => void>();
 
 function notifySubscribers() {
   subscribers.forEach((callback) => callback());
+}
+
+function fetchVerifiedApkStatus(): Promise<ApkStatusResponse | null> {
+  if (apkStatusPromise) return apkStatusPromise;
+  apkStatusPromise = fetch('/api/app/apk-status')
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const data = (await res.json()) as ApkStatusResponse;
+      cachedApkStatus = data;
+      notifySubscribers();
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      apkStatusPromise = null;
+    });
+  return apkStatusPromise;
 }
 
 function isRunningStandalone(): boolean {
@@ -50,11 +74,6 @@ function isRunningStandalone(): boolean {
     window.matchMedia('(display-mode: standalone)').matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true
   );
-}
-
-function isAndroidDevice(): boolean {
-  if (typeof window === 'undefined') return false;
-  return /android/i.test(window.navigator.userAgent);
 }
 
 if (typeof window !== 'undefined') {
@@ -88,8 +107,13 @@ export function InstallPWAButton({
   const [modalState, setModalState] = useState<
     | null
     | { type: 'non-android' }
-    | { type: 'apk-success'; fileSizeBytes: number | null }
-    | { type: 'apk-missing' }
+    | {
+        type: 'apk-success';
+        fileSizeBytes: number | null;
+        fileSizeFormatted?: string | null;
+        versionName?: string;
+      }
+    | { type: 'apk-missing'; verificationError?: string | null }
   >(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'info' | 'error';
@@ -108,6 +132,10 @@ export function InstallPWAButton({
       sync();
     }
 
+    if (!cachedApkStatus) {
+      void fetchVerifiedApkStatus();
+    }
+
     return () => {
       subscribers.delete(sync);
     };
@@ -115,6 +143,7 @@ export function InstallPWAButton({
 
   const isBusy = sharedStatus === 'downloading' || sharedStatus === 'installing';
   const isInstalled = sharedStatus === 'installed';
+  const isApkVerified = Boolean(cachedApkStatus?.available && cachedApkStatus?.verified !== false && cachedApkStatus?.downloadUrl);
 
   const triggerFileDownload = (href: string) => {
     const link = document.createElement('a');
@@ -133,16 +162,15 @@ export function InstallPWAButton({
     notifySubscribers();
 
     try {
-      const statusRes = await fetch('/api/app/apk-status');
-      if (!statusRes.ok) {
+      const apkStatus = await fetchVerifiedApkStatus();
+      if (!apkStatus) {
         throw new Error('Failed to check APK status.');
       }
-      const apkStatus = (await statusRes.json()) as ApkStatusResponse;
 
-      if (!apkStatus.available || !apkStatus.downloadUrl) {
+      if (!apkStatus.available || apkStatus.verified === false || !apkStatus.downloadUrl) {
         sharedStatus = 'idle';
         notifySubscribers();
-        setModalState({ type: 'apk-missing' });
+        setModalState({ type: 'apk-missing', verificationError: apkStatus.verificationError });
         return;
       }
 
@@ -158,6 +186,8 @@ export function InstallPWAButton({
       setModalState({
         type: 'apk-success',
         fileSizeBytes: apkStatus.fileSizeBytes,
+        fileSizeFormatted: apkStatus.fileSizeFormatted,
+        versionName: apkStatus.versionName,
       });
     } catch {
       sharedStatus = 'idle';
@@ -253,6 +283,12 @@ export function InstallPWAButton({
         >
           {renderIcon()}
           <span>{buttonText}</span>
+          {!isBusy && !isInstalled && isApkVerified && cachedApkStatus?.versionName && (
+            <span className="ml-1 text-[11px] font-mono opacity-85">
+              v{cachedApkStatus.versionName}
+              {cachedApkStatus.fileSizeFormatted ? ` · ${cachedApkStatus.fileSizeFormatted}` : ''}
+            </span>
+          )}
         </button>
 
         {showFeedback && feedback && (
@@ -335,6 +371,13 @@ export function InstallPWAButton({
               <div className="mt-4 space-y-4">
                 <div className="rounded-lg bg-[#269B65]/10 border border-[#269B65]/30 p-3.5 text-sm font-semibold text-[#1D7D50] dark:text-[#34D399]">
                   {t('pwa.apkDownloadStarted')}
+                  {(modalState.versionName || modalState.fileSizeFormatted) && (
+                    <span className="block mt-1 text-xs font-mono font-normal opacity-90">
+                      {modalState.versionName ? `Version ${modalState.versionName}` : ''}
+                      {modalState.versionName && modalState.fileSizeFormatted ? ' · ' : ''}
+                      {modalState.fileSizeFormatted ? `Size ${modalState.fileSizeFormatted}` : ''}
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm text-[#172B3A] dark:text-[#CBD5E1] leading-relaxed">
                   {t('pwa.apkInstruction')}
@@ -361,6 +404,11 @@ export function InstallPWAButton({
                 <p className="text-xs text-[#526170] dark:text-[#CBD5E1] leading-relaxed">
                   {t('pwa.apkMissingDesc2')}
                 </p>
+                {modalState.verificationError && (
+                  <p className="rounded-lg border border-[#D9534F]/30 bg-[#FEF2F2] dark:bg-[#2A161B] px-3 py-2 text-xs text-[#B93D3A] dark:text-[#FCA5A5]">
+                    {modalState.verificationError}
+                  </p>
+                )}
                 {deferredPrompt && (
                   <button
                     type="button"

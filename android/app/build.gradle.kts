@@ -89,4 +89,11 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging-ktx")
+}
+
+// Apply Firebase Google Services plugin automatically when google-services.json is supplied
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

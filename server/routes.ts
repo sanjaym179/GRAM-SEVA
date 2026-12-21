@@ -36,6 +36,8 @@ import {
   VALID_STATUSES,
 } from './db.ts';
 import {
+  buildComplaintHtmlEmail,
+  buildComplaintTextEmail,
   buildEmailOtpTemplate,
   buildWhatsAppOtpMessage,
   createAndDispatchNotification,
@@ -49,6 +51,22 @@ import {
   isValidEmailAddress,
   saveProviderSettings,
 } from './notificationService.ts';
+import {
+  deactivateFcmDeviceToken,
+  getFcmConfigStatus,
+  isValidFcmToken,
+  notifyAdminsPushForComplaint,
+  notifyCitizenPushForComplaint,
+  registerFcmDeviceToken,
+  sendPushToTokens,
+} from './fcmService.ts';
+import {
+  deleteComplaintFromMongo,
+  getMongoStatus,
+  syncAllToMongo,
+  syncComplaintToMongo,
+  syncUserToMongo,
+} from './mongoService.ts';
 import {
   assessComplaintVerification,
   computeFileSha256,
@@ -901,14 +919,97 @@ export function createApiRouter() {
   router.get('/health', (_req: Request, res: Response) => {
     const dataDirWritable = isDirWritable(DATA_DIR);
     const uploadsDirWritable = isDirWritable(UPLOADS_DIR);
-    res.status(dataDirWritable && uploadsDirWritable ? 200 : 503).json({
-      status: dataDirWritable && uploadsDirWritable ? 'ok' : 'degraded',
+    const mongo = getMongoStatus();
+    const fcm = getFcmConfigStatus();
+    const notif = getNotificationConfigStatus();
+    const storageHealthy = dataDirWritable && uploadsDirWritable;
+    res.status(storageHealthy ? 200 : 503).json({
+      status: storageHealthy ? 'ok' : 'degraded',
       service: 'gram-seva-api',
+      timestamp: new Date().toISOString(),
       storage: {
         dataDirWritable,
         uploadsDirWritable,
       },
+      services: {
+        mongodb: {
+          configured: mongo.configured,
+          connected: mongo.connected,
+          databaseName: mongo.databaseName,
+        },
+        email: {
+          configured: notif.emailConfigured,
+          provider: notif.emailProvider,
+        },
+        fcm: {
+          configured: fcm.configured,
+          activeTokens: fcm.activeTokens.total,
+        },
+      },
     });
+  });
+
+  // --- Firebase Cloud Messaging (Android Push) Device Token Routes ---
+
+  router.get('/push/config', (_req: Request, res: Response) => {
+    const fcm = getFcmConfigStatus();
+    res.json({
+      configured: fcm.configured,
+      platform: 'android-fcm',
+      projectId: fcm.projectId,
+    });
+  });
+
+  router.post('/push/register-token', optionalCitizen, (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const token = body.token;
+    if (!isValidFcmToken(token)) {
+      res.status(400).json({ error: 'Valid FCM device token is required.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const verifiedAdmin = bearer ? verifyAdminToken(bearer) : null;
+
+    const requestedRole = String(body.role || 'CITIZEN').trim().toUpperCase();
+    if (requestedRole === 'ADMIN' && !verifiedAdmin) {
+      res.status(401).json({ error: 'Administrator authentication required to register an admin device token.' });
+      return;
+    }
+
+    const role: 'ADMIN' | 'CITIZEN' = requestedRole === 'ADMIN' && verifiedAdmin ? 'ADMIN' : 'CITIZEN';
+    const rawComplaintId = typeof body.complaintId === 'string' ? body.complaintId.trim().toUpperCase() : null;
+    const complaintId = rawComplaintId && /^GS-\d{4}-\d{1,6}$/.test(rawComplaintId) ? rawComplaintId : null;
+    const platform = typeof body.platform === 'string' ? body.platform : 'android';
+    const appVersion = typeof body.appVersion === 'string' ? body.appVersion : null;
+
+    registerFcmDeviceToken({
+      token,
+      role,
+      userId: verifiedAdmin ? verifiedAdmin.userId : req.citizen?.userId ?? null,
+      citizenCode: req.citizen?.citizenCode ?? null,
+      complaintId,
+      platform,
+      appVersion,
+    });
+
+    res.status(200).json({
+      registered: true,
+      role,
+      fcmConfigured: getFcmConfigStatus().configured,
+    });
+  });
+
+  router.delete('/push/register-token', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const token = body.token;
+    if (!isValidFcmToken(token)) {
+      res.status(400).json({ error: 'Valid FCM device token is required.' });
+      return;
+    }
+    const removed = deactivateFcmDeviceToken(token);
+    res.json({ removed });
   });
 
   router.get('/meta', (_req: Request, res: Response) => {
@@ -3441,6 +3542,63 @@ export function createApiRouter() {
             dedupeKey: `ADMIN_NEW:${complaintId}`,
           });
 
+          // Dispatch Admin Email Alert for every newly submitted complaint
+          const notifCfg = getNotificationConfigStatus();
+          if (notifCfg.adminContactEmail && isValidEmailAddress(notifCfg.adminContactEmail)) {
+            const adminSubject = `Gram Seva Admin Alert — New Complaint ${complaintId} (${villageName})`;
+            const adminSummary = `New ${category} complaint submitted in ${villageName} by ${fullName} (${complaintId}). Priority: ${priority}. Risk: ${assessment.riskScore}/100 (${assessment.riskLevel}).`;
+            await createAndDispatchNotification({
+              complaintId,
+              citizenCode,
+              recipientRole: 'ADMIN',
+              notificationType: 'NEW_COMPLAINT',
+              channel: 'EMAIL',
+              recipient: notifCfg.adminContactEmail,
+              subject: adminSubject,
+              message: adminSummary,
+              emailTextBody: buildComplaintTextEmail({
+                eventType: 'SUBMITTED',
+                complaintId,
+                title,
+                citizenName: fullName,
+                category,
+                description,
+                villageName,
+                wardNumber,
+                location,
+                latitude,
+                longitude,
+                createdAt: nowIso,
+                status: 'Submitted',
+              }),
+              htmlBody: buildComplaintHtmlEmail({
+                templateTitle: adminSubject,
+                introText: adminSummary,
+                complaintId,
+                title,
+                citizenName: fullName,
+                category,
+                description,
+                villageName,
+                wardNumber,
+                location,
+                latitude,
+                longitude,
+                createdAt: nowIso,
+                status: 'Submitted',
+              }),
+              dedupeKey: `ADMIN_NEW_EMAIL:${complaintId}`,
+            });
+          }
+
+          // Dispatch Admin Android Push Alert via Firebase Cloud Messaging (if configured)
+          void notifyAdminsPushForComplaint({
+            complaintId,
+            title: `New Complaint: ${complaintId}`,
+            body: `${category} in ${villageName} — ${title}`,
+            category,
+          }).catch(() => {});
+
           if (assessment.riskScore >= 60) {
             await createAndDispatchNotification({
               complaintId,
@@ -3488,6 +3646,9 @@ export function createApiRouter() {
             notifErr instanceof Error ? notifErr.message : 'Unknown error'
           );
         }
+
+        // Mirror newly created complaint & user record to MongoDB Atlas (if MONGODB_URI configured)
+        void syncComplaintToMongo(complaintId);
 
         const createdAdminDto = fetchFullAdminComplaintById(complaintId);
         if (createdAdminDto) {
@@ -3623,6 +3784,8 @@ export function createApiRouter() {
         .run(cleanName, cleanEmail, cleanMobile, hashed, nowIso);
       adminId = Number(insertRes.lastInsertRowid);
     }
+
+    void syncUserToMongo(adminId);
 
     const token = signAdminToken({
       userId: adminId,
@@ -4098,6 +4261,8 @@ export function createApiRouter() {
 
     if (eventType) {
       try {
+        const resolvedCitizenCode =
+          existing.citizen_code || generateCitizenCode(existing.user_id, existing.created_at);
         await dispatchComplaintLifecycleNotifications({
           eventType,
           complaintId: id,
@@ -4115,12 +4280,22 @@ export function createApiRouter() {
           assignedOfficer: nextOfficer,
           remarks: historyRemark,
           userId: existing.user_id,
-          citizenCode: existing.citizen_code || generateCitizenCode(existing.user_id, existing.created_at),
+          citizenCode: resolvedCitizenCode,
           citizenName: existing.citizen_name,
           citizenMobile: existing.citizen_mobile,
           citizenEmail: existing.citizen_email,
           eventNonce: nowIso,
         });
+
+        // Dispatch Android Push update via Firebase Cloud Messaging (if configured)
+        void notifyCitizenPushForComplaint({
+          userId: existing.user_id,
+          citizenCode: resolvedCitizenCode,
+          complaintId: id,
+          title: `Complaint ${id}: ${nextStatus}`,
+          body: historyRemark || `Your complaint status has been updated to ${nextStatus}.`,
+          status: nextStatus,
+        }).catch(() => {});
       } catch (notifErr) {
         console.error(
           'Non-blocking notification dispatch error during status update:',
@@ -4128,6 +4303,9 @@ export function createApiRouter() {
         );
       }
     }
+
+    // Mirror status & assignment update to MongoDB Atlas (if configured)
+    void syncComplaintToMongo(id);
 
     const updatedDto = fetchFullAdminComplaintById(id);
     if (updatedDto) {
@@ -4895,9 +5073,76 @@ export function createApiRouter() {
       }
     }
 
+    void deleteComplaintFromMongo(id);
     broadcastAdminEvent({ type: 'complaint:deleted', complaintId: id });
 
     res.json({ message: 'Complaint deleted successfully.', complaintId: id });
+  });
+
+  // --- Admin Database (MongoDB Atlas) & Push (FCM) Status / Test Routes ---
+
+  router.get('/admin/database/status', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getMongoStatus());
+  });
+
+  router.post('/admin/database/sync', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+    const status = getMongoStatus();
+    if (!status.configured) {
+      res.status(503).json({
+        error: 'MongoDB Atlas is not configured. Set MONGODB_URI in server environment variables.',
+        status,
+      });
+      return;
+    }
+    if (!status.connected) {
+      res.status(503).json({
+        error: status.lastError || 'MongoDB Atlas is currently disconnected.',
+        status,
+      });
+      return;
+    }
+    const counts = await syncAllToMongo();
+    res.json({ message: 'MongoDB Atlas synchronized successfully.', counts, status: getMongoStatus() });
+  });
+
+  router.get('/admin/push/status', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getFcmConfigStatus());
+  });
+
+  router.post('/admin/push/test', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const status = getFcmConfigStatus();
+    if (!status.configured) {
+      res.status(503).json({
+        error: `Firebase Cloud Messaging is not configured. Missing: ${status.missingEnvVars.join(', ')}.`,
+        status,
+      });
+      return;
+    }
+
+    let tokens: string[] = [];
+    if (body.token !== undefined) {
+      if (!isValidFcmToken(body.token)) {
+        res.status(400).json({ error: 'Invalid FCM device token provided.' });
+        return;
+      }
+      tokens = [body.token.trim()];
+    } else {
+      const rows = db
+        .prepare("SELECT token FROM fcm_device_tokens WHERE active = 1 AND role = 'ADMIN'")
+        .all() as Array<{ token: string }>;
+      tokens = rows.map((r) => r.token);
+    }
+
+    const result = await sendPushToTokens(tokens, {
+      title: 'Gram Seva Push Test',
+      body: 'Firebase Cloud Messaging is connected and delivering alerts.',
+      data: { route: '/admin', kind: 'TEST' },
+    });
+
+    const httpCode =
+      result.status === 'SENT' ? 200 : result.status === 'NO_RECIPIENTS' ? 400 : 502;
+    res.status(httpCode).json(result);
   });
 
   return router;

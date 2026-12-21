@@ -35,6 +35,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -261,12 +263,44 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        GramSevaMessagingService.ensureNotificationChannel(this)
         requestInitialRuntimePermissions()
+        initializeFcmRegistration()
+
+        val deepLinkRoute = intent?.getStringExtra("route")?.takeIf { it.startsWith("/") }
+        val initialUrl = if (deepLinkRoute != null) "${BuildConfig.APP_URL}$deepLinkRoute" else BuildConfig.APP_URL
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
-            webView.loadUrl(BuildConfig.APP_URL)
+            webView.loadUrl(initialUrl)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val deepLinkRoute = intent.getStringExtra("route")?.takeIf { it.startsWith("/") }
+        if (deepLinkRoute != null) {
+            webView.loadUrl("${BuildConfig.APP_URL}$deepLinkRoute")
+        }
+    }
+
+    private fun initializeFcmRegistration() {
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                return
+            }
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val token = task.result
+                    if (!token.isNullOrBlank()) {
+                        GramSevaMessagingService.saveToken(applicationContext, token)
+                        GramSevaMessagingService.syncTokenToBackend(token)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Firebase google-services.json not bundled in this build
         }
     }
 
@@ -292,6 +326,11 @@ class MainActivity : AppCompatActivity() {
                 != PackageManager.PERMISSION_GRANTED
             ) {
                 toRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
         if (toRequest.isNotEmpty()) {

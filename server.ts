@@ -5,6 +5,8 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter, UPLOADS_DIR } from './server/routes.ts';
 import { verifyAllOtpProvidersOnStartup } from './server/notificationService.ts';
+import { closeMongoAtlas, initMongoAtlas } from './server/mongoService.ts';
+import { logFcmStartupStatus } from './server/fcmService.ts';
 import { initAdminWebSocketServer } from './server/wsHub.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -20,17 +22,152 @@ const APK_MIME_TYPE = 'application/vnd.android.package-archive';
 const ANDROID_PACKAGE_NAME = 'in.gov.gramseva.app';
 const ANDROID_VERSION_NAME = '1.0.0';
 
+interface ExternalApkVerification {
+  url: string;
+  verified: boolean;
+  fileSizeBytes: number | null;
+  error: string | null;
+  checkedAtMs: number;
+}
+
+let cachedExternalApkCheck: ExternalApkVerification | null = null;
+const EXTERNAL_APK_CACHE_MS = 60_000;
+
+function formatFileSize(bytes: number | null): string | null {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function isValidZipApkFile(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const header = Buffer.alloc(4);
+      const bytesRead = fs.readSync(fd, header, 0, 4, 0);
+      return (
+        bytesRead === 4 &&
+        header[0] === 0x50 &&
+        header[1] === 0x4b &&
+        header[2] === 0x03 &&
+        header[3] === 0x04
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateOrBlockedHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '0.0.0.0' ||
+    lower === '169.254.169.254' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4 = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+  }
+  return false;
+}
+
 function getValidatedExternalApkUrl(): string | null {
   const raw = process.env.ANDROID_APK_URL?.trim();
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.toString();
-    }
-    return null;
+    const allowedScheme = parsed.protocol === 'https:' || (!IS_PROD && parsed.protocol === 'http:');
+    if (!allowedScheme) return null;
+    if (isPrivateOrBlockedHost(parsed.hostname)) return null;
+    return parsed.toString();
   } catch {
     return null;
+  }
+}
+
+async function verifyExternalApkUrl(url: string): Promise<ExternalApkVerification> {
+  if (
+    cachedExternalApkCheck &&
+    cachedExternalApkCheck.url === url &&
+    Date.now() - cachedExternalApkCheck.checkedAtMs < EXTERNAL_APK_CACHE_MS
+  ) {
+    return cachedExternalApkCheck;
+  }
+
+  const record = (verified: boolean, fileSizeBytes: number | null, error: string | null) => {
+    const result: ExternalApkVerification = {
+      url,
+      verified,
+      fileSizeBytes,
+      error,
+      checkedAtMs: Date.now(),
+    };
+    cachedExternalApkCheck = result;
+    return result;
+  };
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (res.status === 405 || res.status === 403) {
+      const rangeController = new AbortController();
+      const rangeTimer = setTimeout(() => rangeController.abort(), 5000);
+      res = await fetch(url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-3' },
+        redirect: 'follow',
+        signal: rangeController.signal,
+      }).finally(() => clearTimeout(rangeTimer));
+    }
+
+    if (!res.ok) {
+      return record(false, null, `Download URL returned HTTP ${res.status}.`);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      return record(false, null, 'Configured URL returned an HTML webpage instead of an APK file.');
+    }
+
+    const contentRange = res.headers.get('content-range');
+    const contentLength = res.headers.get('content-length');
+    let fileSizeBytes: number | null = null;
+    if (contentRange) {
+      const totalMatch = contentRange.match(/\/(\d+)$/);
+      if (totalMatch) fileSizeBytes = Number(totalMatch[1]);
+    } else if (contentLength) {
+      const parsedLen = Number(contentLength);
+      if (Number.isFinite(parsedLen) && parsedLen > 0) fileSizeBytes = parsedLen;
+    }
+
+    return record(true, fileSizeBytes, null);
+  } catch (err) {
+    return record(
+      false,
+      null,
+      err instanceof Error ? err.message : 'Unable to reach configured ANDROID_APK_URL.'
+    );
   }
 }
 
@@ -96,20 +233,23 @@ async function startServer() {
     res.sendFile(resolved);
   });
 
-  // Check whether an official Android APK package is hosted or configured
-  app.get('/api/app/apk-status', (_req: Request, res: Response) => {
+  // Check whether an official, verified Android APK package is hosted or configured
+  app.get('/api/app/apk-status', async (_req: Request, res: Response) => {
     const localApkPath = path.resolve(DOWNLOADS_DIR, APK_FILENAME);
     if (localApkPath.startsWith(DOWNLOADS_DIR + path.sep) && fs.existsSync(localApkPath)) {
       const stat = fs.statSync(localApkPath);
-      if (stat.isFile() && stat.size > 0) {
+      if (stat.isFile() && stat.size > 0 && isValidZipApkFile(localApkPath)) {
         res.json({
           available: true,
+          verified: true,
           source: 'local',
           downloadUrl: '/downloads/gram-seva.apk',
           fileSizeBytes: stat.size,
+          fileSizeFormatted: formatFileSize(stat.size),
           mimeType: APK_MIME_TYPE,
           packageName: ANDROID_PACKAGE_NAME,
           versionName: ANDROID_VERSION_NAME,
+          verificationError: null,
         });
         return;
       }
@@ -117,35 +257,42 @@ async function startServer() {
 
     const externalUrl = getValidatedExternalApkUrl();
     if (externalUrl) {
+      const check = await verifyExternalApkUrl(externalUrl);
       res.json({
-        available: true,
-        source: 'external',
-        downloadUrl: externalUrl,
-        fileSizeBytes: null,
+        available: check.verified,
+        verified: check.verified,
+        source: check.verified ? 'external' : 'none',
+        downloadUrl: check.verified ? externalUrl : null,
+        fileSizeBytes: check.fileSizeBytes,
+        fileSizeFormatted: formatFileSize(check.fileSizeBytes),
         mimeType: APK_MIME_TYPE,
         packageName: ANDROID_PACKAGE_NAME,
         versionName: ANDROID_VERSION_NAME,
+        verificationError: check.error,
       });
       return;
     }
 
     res.json({
       available: false,
+      verified: false,
       source: 'none',
       downloadUrl: null,
       fileSizeBytes: null,
+      fileSizeFormatted: null,
       mimeType: APK_MIME_TYPE,
       packageName: ANDROID_PACKAGE_NAME,
       versionName: ANDROID_VERSION_NAME,
+      verificationError: null,
     });
   });
 
-  // Serve the official Android APK with explicit MIME type and Content-Disposition
+  // Serve the official verified Android APK with explicit MIME type and Content-Disposition
   app.get('/downloads/gram-seva.apk', (_req: Request, res: Response) => {
     const resolved = path.resolve(DOWNLOADS_DIR, APK_FILENAME);
     if (resolved.startsWith(DOWNLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
       const stat = fs.statSync(resolved);
-      if (stat.isFile() && stat.size > 0) {
+      if (stat.isFile() && stat.size > 0 && isValidZipApkFile(resolved)) {
         res.sendFile(resolved, {
           headers: {
             'Content-Type': APK_MIME_TYPE,
@@ -165,7 +312,7 @@ async function startServer() {
     }
 
     res.status(404).json({
-      error: 'Official Gram Seva APK file has not been placed in /downloads yet.',
+      error: 'Official verified Gram Seva APK file is not available yet.',
     });
   });
 
@@ -291,8 +438,10 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down Gram Seva server gracefully...`);
-    httpServer.close(() => {
-      process.exit(0);
+    void closeMongoAtlas().finally(() => {
+      httpServer.close(() => {
+        process.exit(0);
+      });
     });
     setTimeout(() => process.exit(0), 5000).unref();
   };
@@ -301,6 +450,8 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Gram Seva server listening on http://0.0.0.0:${PORT}`);
+    void initMongoAtlas();
+    void logFcmStartupStatus();
     void verifyAllOtpProvidersOnStartup();
   });
 }
