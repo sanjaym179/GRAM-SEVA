@@ -38,8 +38,43 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  const allowedOrigins = new Set<string>();
+  const registerAllowedOrigin = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    try {
+      allowedOrigins.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed origin entries
+    }
+  };
+  registerAllowedOrigin(process.env.APP_URL);
+  for (const entry of (process.env.CORS_ORIGINS || '').split(',')) {
+    registerAllowedOrigin(entry);
+  }
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Permissions-Policy', 'geolocation=(self)');
+    const origin = req.headers.origin;
+    if (origin) {
+      const host = req.get('host');
+      const isSameOrigin = Boolean(
+        host && (origin === `https://${host}` || origin === `http://${host}`)
+      );
+      if (isSameOrigin || allowedOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Verification-Token'
+        );
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+    }
     next();
   });
 
